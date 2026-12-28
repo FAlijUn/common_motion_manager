@@ -1,0 +1,4 @@
+add_library(moveit_kinematic_constraints SHARED
+  src/kinematic_constraint.cpp
+  src/utils.cpp)
+target_link_libraries(moveit_kinematic_constraints PUBLIC moveit_collision_detection_fcl moveit_utils)

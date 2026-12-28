@@ -1,0 +1,7 @@
+# Unique world object ID. Pose is in the collision scene frame (Link_World on H01).
+string id
+shape_msgs/SolidPrimitive primitive
+geometry_msgs/Pose pose
+---
+bool success
+string message

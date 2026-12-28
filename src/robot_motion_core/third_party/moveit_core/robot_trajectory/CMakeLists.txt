@@ -1,0 +1,3 @@
+add_library(moveit_robot_trajectory SHARED
+  src/robot_trajectory.cpp)
+target_link_libraries(moveit_robot_trajectory PUBLIC moveit_robot_state)

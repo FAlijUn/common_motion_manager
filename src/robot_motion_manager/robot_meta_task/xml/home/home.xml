@@ -1,0 +1,11 @@
+<root BTCPP_format="4" main_tree_to_execute="Home">
+  <include path="lower_body_home.xml"/>
+  <include path="upper_body_home.xml"/>
+
+  <BehaviorTree ID="Home">
+    <Sequence>
+      <SubTree ID="LowerBodyHome"/>
+      <SubTree ID="UpperBodyHome"/>
+    </Sequence>
+  </BehaviorTree>
+</root>

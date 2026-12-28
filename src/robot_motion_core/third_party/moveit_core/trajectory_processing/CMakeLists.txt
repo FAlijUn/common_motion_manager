@@ -1,0 +1,3 @@
+add_library(moveit_trajectory_processing SHARED
+  src/trajectory_tools.cpp)
+target_link_libraries(moveit_trajectory_processing PUBLIC moveit_robot_trajectory)

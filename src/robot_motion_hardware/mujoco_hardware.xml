@@ -1,0 +1,7 @@
+<library path="mujoco_hardware">
+  <class name="robot_motion_hardware/MujocoHardware"
+         type="robot_motion_hardware::MujocoHardware"
+         base_class_type="hardware_interface::SystemInterface">
+    <description>MuJoCo joint states and position, velocity, feedforward effort, kp and kd commands, stepped by the control loop.</description>
+  </class>
+</library>

@@ -1,0 +1,20 @@
+<?xml version="1.0"?>
+<package format="3">
+  <name>robot_model_interface</name>
+  <version>0.1.0</version>
+  <description>Assemble configured URDFs and initialize MoveIt and cuRobo models.</description>
+  <maintainer email="zhou.fang@gigaai.cc">zhoufang</maintainer>
+  <license>Apache-2.0</license>
+  <buildtool_depend>ament_cmake</buildtool_depend>
+  <depend>robot_config</depend>
+  <depend>ament_index_cpp</depend>
+  <build_depend>eigen</build_depend>
+  <depend>moveit_robot_model</depend>
+  <depend>urdf</depend>
+  <depend>tinyxml2_vendor</depend>
+  <depend>curobo_cpp_runtime</depend>
+  <exec_depend>robot_description</exec_depend>
+  <exec_depend>robot_tools</exec_depend>
+  <test_depend>ament_cmake_gtest</test_depend>
+  <export><build_type>ament_cmake</build_type></export>
+</package>

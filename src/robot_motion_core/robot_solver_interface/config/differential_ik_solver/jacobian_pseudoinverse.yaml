@@ -1,0 +1,13 @@
+jacobian_pseudoinverse:
+  linear_gain: 10.0
+  angular_gain: 10.0
+  max_linear_speed: 4.0
+  max_angular_speed: 15.0
+  position_tolerance: 0.005
+  orientation_tolerance: 0.01
+  seed_position_tolerance: 0.001
+  singular_value_threshold: 0.000001
+  lower_singularity_threshold: 17.0
+  hard_stop_singularity_threshold: 30
+  leaving_singularity_threshold_multiplier: 2.0
+  max_joint_step: 0.10

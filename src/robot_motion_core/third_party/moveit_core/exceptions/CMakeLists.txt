@@ -1,0 +1,2 @@
+add_library(moveit_exceptions SHARED src/exceptions.cpp)
+ament_target_dependencies(moveit_exceptions rclcpp)

@@ -1,0 +1,156 @@
+#include <robot_motion_mujoco/mujoco_model.hpp>
+
+#include <ament_index_cpp/get_package_share_directory.hpp>
+#include <tinyxml2.h>
+
+#include <stdexcept>
+#include <string_view>
+
+namespace robot_motion_mujoco
+{
+namespace
+{
+namespace fs = std::filesystem;
+
+fs::path mesh_path(std::string_view uri, const fs::path& directory)
+{
+  fs::path path;
+  if(uri.starts_with("package://"))
+  {
+    uri.remove_prefix(10);
+    const auto slash = uri.find('/');
+    if(slash == 0 || slash == uri.npos)
+    {
+      throw std::invalid_argument("Invalid mesh package URI: " + std::string(uri));
+    }
+    path = ament_index_cpp::get_package_share_directory(std::string(uri.substr(0, slash)));
+    path /= uri.substr(slash + 1);
+  }
+  else
+  {
+    if(uri.starts_with("file://"))
+    {
+      uri.remove_prefix(7);
+    }
+    path = directory / uri;
+  }
+  if(!fs::is_regular_file(path))
+  {
+    throw std::runtime_error("Missing MuJoCo mesh: " + path.string());
+  }
+  return fs::absolute(path).lexically_normal();
+}
+
+std::string prepare_urdf(const robot_model_interface::RobotDescription& description)
+{
+  tinyxml2::XMLDocument document;
+  if(document.Parse(description.urdf_xml.c_str()) != tinyxml2::XML_SUCCESS || !document.FirstChildElement("robot"))
+  {
+    throw std::invalid_argument("Invalid robot URDF: " + description.source_path.string());
+  }
+  auto* robot = document.FirstChildElement("robot");
+  auto* options = robot->FirstChildElement("mujoco");
+  if(!options)
+  {
+    options = robot->InsertNewChildElement("mujoco");
+  }
+  auto* compiler = options->FirstChildElement("compiler");
+  if(!compiler)
+  {
+    compiler = options->InsertNewChildElement("compiler");
+  }
+  compiler->SetAttribute("strippath", false);
+  compiler->SetAttribute("discardvisual", false);
+  compiler->SetAttribute("fusestatic", false);
+
+  for(auto* link = robot->FirstChildElement("link"); link; link = link->NextSiblingElement("link"))
+  {
+    for(auto* item = link->FirstChildElement(); item; item = item->NextSiblingElement())
+    {
+      auto* geometry = item->FirstChildElement("geometry");
+      auto* mesh = geometry ? geometry->FirstChildElement("mesh") : nullptr;
+      if(mesh && mesh->Attribute("filename"))
+      {
+        const auto path = mesh_path(mesh->Attribute("filename"), description.source_path.parent_path());
+        mesh->SetAttribute("filename", path.c_str());
+      }
+    }
+  }
+  tinyxml2::XMLPrinter xml;
+  document.Print(&xml);
+  return xml.CStr();
+}
+}  // namespace
+
+MujocoModel::MujocoModel(const robot_model_interface::RobotDescription& description)
+{
+  const auto xml = prepare_urdf(description);
+  char error[2048]{};
+  std::unique_ptr<mjSpec, decltype(&mj_deleteSpec)> spec(
+      mj_parseXMLString(xml.c_str(), nullptr, error, sizeof(error)), mj_deleteSpec);
+  if(!spec)
+  {
+    throw std::runtime_error("MuJoCo URDF import failed: " + std::string(error));
+  }
+
+  auto* world = mjs_findBody(spec.get(), "world");
+  if(!world)
+  {
+    throw std::runtime_error("MuJoCo imported no world body");
+  }
+  // G1 Rev 1.0 at q=0: the bottom of each foot sphere is at z=-0.79186375 m.
+  auto* floor = mjs_addGeom(world, nullptr);
+  floor->type = mjGEOM_PLANE;
+  floor->pos[2] = -0.79186;
+  floor->size[0] = floor->size[1] = 0;
+  floor->size[2] = 0.05;
+  floor->rgba[0] = 0.22f;
+  floor->rgba[1] = 0.27f;
+  floor->rgba[2] = 0.32f;
+  auto* light = mjs_addLight(world, nullptr);
+  light->type = mjLIGHT_DIRECTIONAL;
+  light->pos[0] = 1.5;
+  light->pos[1] = -1;
+  light->pos[2] = 2;
+  light->dir[0] = -1.5;
+  light->dir[1] = 1;
+  light->dir[2] = -2;
+  spec->visual.global.azimuth = 150;
+  spec->visual.global.elevation = -10;
+
+  model_.reset(mj_compile(spec.get(), nullptr));
+  if(!model_)
+  {
+    throw std::runtime_error("MuJoCo compile failed: " + std::string(mjs_getError(spec.get())));
+  }
+  // Draw the visual meshes only. Collision geometry stays active for physics.
+  for(int i = 0; i < model_->ngeom; ++i)
+  {
+    if(model_->geom_bodyid[i] != 0 && (model_->geom_contype[i] || model_->geom_conaffinity[i]))
+    {
+      model_->geom_rgba[4 * i + 3] = 0;
+    }
+  }
+  data_.reset(mj_makeData(model_.get()));
+  if(!data_)
+  {
+    throw std::runtime_error("MuJoCo could not allocate mjData");
+  }
+  mj_forward(model_.get(), data_.get());
+}
+
+void MujocoModel::reset()
+{
+  mj_resetData(model_.get(), data_.get());
+  mj_forward(model_.get(), data_.get());
+}
+
+void MujocoModel::save(const std::filesystem::path& path) const
+{
+  mj_saveModel(model_.get(), path.c_str(), nullptr, 0);
+  if(!std::filesystem::is_regular_file(path) || std::filesystem::file_size(path) != mj_sizeModel(model_.get()))
+  {
+    throw std::runtime_error("Failed to write MuJoCo model: " + path.string());
+  }
+}
+}  // namespace robot_motion_mujoco

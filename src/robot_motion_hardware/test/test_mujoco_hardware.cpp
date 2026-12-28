@@ -1,0 +1,214 @@
+#include <robot_mujoco_hardware/mujoco_description.hpp>
+#include <robot_motion_mujoco/mujoco_model.hpp>
+
+#include <gtest/gtest.h>
+#include <hardware_interface/resource_manager.hpp>
+#include <hardware_interface/types/hardware_interface_return_values.hpp>
+#include <lifecycle_msgs/msg/state.hpp>
+#include <rclcpp/rclcpp.hpp>
+
+#include <chrono>
+#include <limits>
+
+namespace
+{
+namespace hw = hardware_interface;
+using robot_model_interface::BaseType;
+using robot_model_interface::RobotModelFactory;
+using robot_motion_hardware::mujoco_hardware_description;
+using namespace std::chrono_literals;
+
+const rclcpp::Duration period(2ms);
+const rclcpp::Time start(0, 0, RCL_ROS_TIME);
+
+class MujocoHardware : public testing::Test
+{
+protected:
+  static void SetUpTestSuite() { rclcpp::init(0, nullptr); }
+  static void TearDownTestSuite() { rclcpp::shutdown(); }
+};
+
+TEST_F(MujocoHardware, PluginMatchesDirectMuJoCoStepForEveryJoint)
+{
+  for(const auto base : {BaseType::kFixed, BaseType::kFloating})
+  {
+    for(const std::string tool : {"none", "unitree_g1", "unitree_g1_rubber"})
+    {
+      SCOPED_TRACE(tool + " / " + robot_config::to_string(base));
+      const auto robot = RobotModelFactory::create(
+          {tool == "none" ? "moveit" : "curobo", "unitree_g1", tool, base});
+      const auto xml = mujoco_hardware_description(*robot);
+      hw::ResourceManager hardware(xml, true, true);
+      ASSERT_EQ(hardware.command_interface_keys().size(), 5 * robot->joint_dof());
+      ASSERT_EQ(hardware.state_interface_keys().size(), 3 * robot->joint_dof());
+      EXPECT_FALSE(hardware.command_interface_exists("world_joint/effort"));
+      EXPECT_FALSE(hardware.command_interface_exists("base_fixed/effort"));
+
+      robot_motion_mujoco::MujocoModel reference(robot->world_description());
+      const auto& m = reference.model();
+      auto& d = reference.data();
+      ASSERT_TRUE(hardware.read(start, period).ok);
+      std::vector<hw::LoanedCommandInterface> commands;
+      for(int id = 0; id < m.njnt; ++id)
+      {
+        if(m.jnt_type[id] == mjJNT_FREE) continue;
+        const std::string name = mj_id2name(&m, mjOBJ_JOINT, id);
+        const double tau = (id + 1) * 0.003;
+        auto set = [&](const std::string& field, double value) {
+          commands.emplace_back(hardware.claim_command_interface(name + "/" + field)).set_value(value);
+        };
+        set("position", 0.01);
+        set("velocity", -0.05);
+        set("effort", tau);
+        set("kp", 2.0);
+        set("kd", 0.1);
+        d.qfrc_applied[m.jnt_dofadr[id]] = tau + 2.0 * (0.01 - d.qpos[m.jnt_qposadr[id]]) +
+                                          0.1 * (-0.05 - d.qvel[m.jnt_dofadr[id]]);
+      }
+      reference.step();
+      ASSERT_TRUE(hardware.write(start, period).ok);
+      ASSERT_TRUE(hardware.read(start + period, period).ok);
+      ASSERT_TRUE(hardware.read(start + period, period).ok);  // A second read cannot advance time.
+      for(int id = 0; id < m.njnt; ++id)
+      {
+        if(m.jnt_type[id] == mjJNT_FREE) continue;
+        const std::string name = mj_id2name(&m, mjOBJ_JOINT, id);
+        SCOPED_TRACE(name);
+        EXPECT_NEAR(hardware.claim_state_interface(name + "/position").get_value(), d.qpos[m.jnt_qposadr[id]], 1e-11);
+        EXPECT_NEAR(hardware.claim_state_interface(name + "/velocity").get_value(), d.qvel[m.jnt_dofadr[id]], 1e-10);
+        EXPECT_DOUBLE_EQ(hardware.claim_state_interface(name + "/effort").get_value(), d.qfrc_applied[m.jnt_dofadr[id]]);
+      }
+    }
+  }
+}
+
+TEST_F(MujocoHardware, LimitsTorqueAndStopsStaleCommands)
+{
+  const auto robot = RobotModelFactory::create({"curobo", "unitree_g1"});
+  hw::ResourceManager hardware(mujoco_hardware_description(*robot), true, true);
+  const std::string key = "left_elbow_joint/effort";
+  auto command = hardware.claim_command_interface(key);
+  auto effort = hardware.claim_state_interface(key);
+  auto position = hardware.claim_state_interface("left_elbow_joint/position");
+  const double limit = robot->urdf_model().getJoint("left_elbow_joint")->limits->effort;
+  for(const double sign : {1.0, -1.0})
+  {
+    command.set_value(sign * 2 * limit);
+    ASSERT_TRUE(hardware.write(start, period).ok);
+    ASSERT_TRUE(hardware.read(start, period).ok);
+    EXPECT_DOUBLE_EQ(effort.get_value(), sign * limit);
+  }
+  ASSERT_TRUE(hardware.perform_command_mode_switch({}, {key}));
+  EXPECT_DOUBLE_EQ(command.get_value(), 0.0);
+  ASSERT_TRUE(hardware.write(start, period).ok);
+  ASSERT_TRUE(hardware.read(start, period).ok);
+  EXPECT_DOUBLE_EQ(effort.get_value(), 0.0);
+
+  using State = lifecycle_msgs::msg::State;
+  rclcpp_lifecycle::State inactive(State::PRIMARY_STATE_INACTIVE, "inactive");
+  rclcpp_lifecycle::State active(State::PRIMARY_STATE_ACTIVE, "active");
+  command.set_value(1.0);
+  ASSERT_EQ(hardware.set_component_state("MujocoHardware", inactive), hw::return_type::OK);
+  EXPECT_DOUBLE_EQ(command.get_value(), 0.0);
+  const double frozen = position.get_value();
+  command.set_value(2.0);
+  ASSERT_TRUE(hardware.write(start, period).ok);
+  ASSERT_TRUE(hardware.read(start, period).ok);
+  EXPECT_DOUBLE_EQ(position.get_value(), frozen);
+  ASSERT_EQ(hardware.set_component_state("MujocoHardware", active), hw::return_type::OK);
+  EXPECT_DOUBLE_EQ(command.get_value(), 0.0);
+  EXPECT_DOUBLE_EQ(effort.get_value(), 0.0);
+  ASSERT_TRUE(hardware.read(start, period).ok);
+  EXPECT_DOUBLE_EQ(position.get_value(), frozen);
+  EXPECT_NE(frozen, 0.0);
+  rclcpp_lifecycle::State unconfigured(State::PRIMARY_STATE_UNCONFIGURED, "unconfigured");
+  ASSERT_EQ(hardware.set_component_state("MujocoHardware", unconfigured), hw::return_type::OK);
+  ASSERT_EQ(hardware.set_component_state("MujocoHardware", active), hw::return_type::OK);
+  ASSERT_TRUE(hardware.read(start, period).ok);
+  EXPECT_DOUBLE_EQ(position.get_value(), 0.0);
+  EXPECT_DOUBLE_EQ(command.get_value(), 0.0);
+}
+
+TEST_F(MujocoHardware, UsesCurrentStateAndClampsCombinedTorque)
+{
+  const auto robot = RobotModelFactory::create({"curobo", "unitree_g1"});
+  auto xml = mujoco_hardware_description(*robot);
+  const std::string tag = "<command_interface name=\"effort\"/>";
+  const auto joint = xml.find("name=\"left_elbow_joint\"", xml.find("<ros2_control"));
+  const auto pos = xml.find(tag, joint);
+  ASSERT_NE(pos, std::string::npos);
+  xml.replace(pos, tag.size(), R"(<command_interface name="effort"><param name="max">4</param></command_interface>)");
+  hw::ResourceManager hardware(xml, true, true);
+  const std::string prefix = "left_elbow_joint/";
+  auto q = hardware.claim_state_interface(prefix + "position");
+  auto dq = hardware.claim_state_interface(prefix + "velocity");
+  auto effort = hardware.claim_state_interface(prefix + "effort");
+  auto target = hardware.claim_command_interface(prefix + "position");
+  auto velocity = hardware.claim_command_interface(prefix + "velocity");
+  auto ff = hardware.claim_command_interface(prefix + "effort");
+  auto kp = hardware.claim_command_interface(prefix + "kp");
+  auto kd = hardware.claim_command_interface(prefix + "kd");
+  target.set_value(0.2);
+  velocity.set_value(-0.5);
+  ff.set_value(1.0);
+  kp.set_value(50.0);
+  kd.set_value(0.1);
+  ASSERT_TRUE(hardware.write(start, period).ok);
+  ASSERT_TRUE(hardware.read(start, period).ok);
+  EXPECT_DOUBLE_EQ(effort.get_value(), 4.0);
+  kp.set_value(2.0);
+  const double expected = 1.0 + 2.0 * (0.2 - q.get_value()) + 0.1 * (-0.5 - dq.get_value());
+  ASSERT_TRUE(hardware.write(start, period).ok);
+  ASSERT_TRUE(hardware.read(start, period).ok);
+  EXPECT_DOUBLE_EQ(effort.get_value(), expected);
+  ASSERT_TRUE(hardware.perform_command_mode_switch({}, {prefix + "kd"}));
+  for(auto* command : {&target, &velocity, &ff, &kp, &kd}) EXPECT_DOUBLE_EQ(command->get_value(), 0.0);
+  EXPECT_DOUBLE_EQ(effort.get_value(), 0.0);
+}
+
+TEST_F(MujocoHardware, RejectsNegativeGainsAndOverflow)
+{
+  const auto robot = RobotModelFactory::create({"curobo", "unitree_g1"});
+  for(const std::string field : {"kp", "kd", "position"})
+  {
+    hw::ResourceManager hardware(mujoco_hardware_description(*robot), true, true);
+    auto gain = hardware.claim_command_interface("left_knee_joint/kp");
+    gain.set_value(2.0);
+    if(field == "kp") gain.set_value(-1.0);
+    else hardware.claim_command_interface("left_knee_joint/" + field).set_value(
+        field == "kd" ? -1.0 : std::numeric_limits<double>::max());
+    EXPECT_FALSE(hardware.write(start, period).ok);
+    EXPECT_DOUBLE_EQ(gain.get_value(), 0.0);
+  }
+}
+
+TEST_F(MujocoHardware, RejectsNonFiniteCommandBeforeAdvancing)
+{
+  const auto robot = RobotModelFactory::create({"curobo", "unitree_g1"});
+  hw::ResourceManager hardware(mujoco_hardware_description(*robot), true, true);
+  auto left = hardware.claim_command_interface("left_knee_joint/effort");
+  auto right = hardware.claim_command_interface("right_knee_joint/effort");
+  left.set_value(3.0);
+  right.set_value(std::numeric_limits<double>::quiet_NaN());
+  EXPECT_FALSE(hardware.write(start, period).ok);
+  EXPECT_DOUBLE_EQ(left.get_value(), 0.0);
+  EXPECT_DOUBLE_EQ(right.get_value(), 0.0);
+  EXPECT_FALSE(hardware.command_interface_is_available("left_knee_joint/effort"));
+}
+
+TEST_F(MujocoHardware, RejectsInvalidInterfaces)
+{
+  const auto robot = RobotModelFactory::create({"curobo", "unitree_g1"});
+  const auto xml = mujoco_hardware_description(*robot);
+  for(const auto& [before, after] : std::vector<std::pair<std::string, std::string>>{
+          {"command_interface name=\"effort\"", "command_interface name=\"position\""},
+          {"name=\"left_knee_joint\"", "name=\"world_joint\""}})
+  {
+    auto invalid = xml;
+    const auto pos = invalid.find(before, invalid.find("<ros2_control"));
+    ASSERT_NE(pos, std::string::npos);
+    invalid.replace(pos, before.size(), after);
+    EXPECT_THROW(hw::ResourceManager(invalid, true, true), std::runtime_error);
+  }
+}
+}  // namespace

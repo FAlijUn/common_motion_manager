@@ -1,0 +1,16 @@
+<?xml version="1.0"?>
+<package format="3">
+  <name>robot_controllers</name>
+  <version>0.1.0</version>
+  <description>Chainable joint group controllers for five-field motor commands.</description>
+  <maintainer email="zhou.fang@gigaai.cc">zhoufang</maintainer>
+  <license>Apache-2.0</license>
+  <buildtool_depend>ament_cmake</buildtool_depend>
+  <depend>controller_interface</depend>
+  <depend>pluginlib</depend>
+  <depend>robot_config</depend>
+  <depend>robot_motion_hardware</depend>
+  <depend>ruckig</depend>
+  <test_depend>ament_cmake_gtest</test_depend>
+  <export><build_type>ament_cmake</build_type></export>
+</package>

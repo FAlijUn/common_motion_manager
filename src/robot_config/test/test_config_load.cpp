@@ -1,0 +1,185 @@
+#include <robot_config/config_load.hpp>
+
+#include <gtest/gtest.h>
+
+#include <fstream>
+#include <limits>
+#include <stdexcept>
+
+namespace
+{
+TEST(ConfigLoad, ReadsInstalledConfig)
+{
+  const auto config = robot_config::ConfigLoad::load_robot_config();
+  EXPECT_FALSE(config.motion_backend.empty());
+  EXPECT_FALSE(config.robot_body.empty());
+  EXPECT_FALSE(config.end_effector.empty());
+}
+
+class ConfigFile : public testing::Test
+{
+protected:
+  const std::filesystem::path path = std::filesystem::path(testing::TempDir()) / "robot_config_test.yaml";
+
+  void write(const std::string& yaml)
+  {
+    std::ofstream file(path);
+    ASSERT_TRUE(file << yaml);
+  }
+
+  void TearDown() override
+  {
+    std::filesystem::remove(path);
+  }
+};
+
+TEST_F(ConfigFile, ReadsExplicitSelection)
+{
+  write("robot: {motion_backend: curobo, robot_body: unitree_g1, end_effector: unitree_g1}");
+  const auto config = robot_config::ConfigLoad::load_robot_config(path);
+  EXPECT_EQ(config.motion_backend, "curobo");
+  EXPECT_EQ(config.robot_body, "unitree_g1");
+  EXPECT_EQ(config.end_effector, "unitree_g1");
+  EXPECT_EQ(config.base_type, robot_config::BaseType::kFloating);
+}
+
+TEST_F(ConfigFile, ReadsBaseType)
+{
+  for(const auto type : {robot_config::BaseType::kFixed, robot_config::BaseType::kFloating})
+  {
+    write(std::string("robot: {motion_backend: moveit, robot_body: unitree_g1, base_type: ") +
+          robot_config::to_string(type) + "}");
+    EXPECT_EQ(robot_config::ConfigLoad::load_robot_config(path).base_type, type);
+  }
+}
+
+TEST_F(ConfigFile, DefaultsToNoTool)
+{
+  for(const std::string entry : {"", "end_effector:", "end_effector: ''", "end_effector: none"})
+  {
+    write("robot:\n  motion_backend: moveit\n  robot_body: unitree_g1\n  " + entry);
+    EXPECT_EQ(robot_config::ConfigLoad::load_robot_config(path).end_effector, "none") << entry;
+  }
+}
+
+TEST_F(ConfigFile, RejectsInvalidFields)
+{
+  for(const std::string yaml : {"robot: []", "robot: {robot_body: unitree_g1}",
+                                "robot: {motion_backend: moveit}", "robot: {motion_backend: other, robot_body: g1}",
+                                "robot: {motion_backend: moveit, robot_body: '', end_effector: none}",
+                                "robot: {motion_backend: moveit, robot_body: g1, base_type: planar}",
+                                "robot: {motion_backend: moveit, robot_body: g1, base_type: [floating]}",
+                                "robot: {motion_backend: moveit, robot_body: g1, base_type: null}",
+                                "robot: {motion_backend: moveit, robot_body: g1, end_effector: [left, right]}"})
+  {
+    write(yaml);
+    EXPECT_THROW(robot_config::ConfigLoad::load_robot_config(path), std::invalid_argument) << yaml;
+  }
+}
+
+TEST_F(ConfigFile, ReportsMalformedYaml)
+{
+  write("robot: [");
+  EXPECT_THROW(robot_config::ConfigLoad::load_robot_config(path), std::runtime_error);
+}
+
+TEST(ConfigLoad, LoadsG1GroupMappings)
+{
+  const auto config = robot_config::ConfigLoad::load_robot_groups();
+  EXPECT_EQ(config.groups.size(), 7u);
+  EXPECT_EQ(config.groups.at("left_arm").controller, "left_arm_controller");
+  EXPECT_FALSE(config.groups.at("waist").optional);
+  EXPECT_TRUE(config.groups.at("right_hand").optional);
+  EXPECT_THROW(robot_config::ConfigLoad::body_config_directory("../unitree_g1"), std::invalid_argument);
+}
+
+TEST_F(ConfigFile, RejectsInvalidGroupMappings)
+{
+  for(const std::string yaml : {
+          "groups: {}", "groups: {arm: {type: joint}}", "groups: {arm: {type: other, controller: c}}",
+          "groups: {arm: {type: joint, controller: c, optional: bad}}",
+          "groups: {left: {type: joint, controller: c}, right: {type: joint, controller: c}}",
+          "groups: {arm: {type: joint, controller: a}, arm: {type: joint, controller: b}}"})
+  {
+    write(yaml);
+    EXPECT_THROW(robot_config::ConfigLoad::load_robot_groups(path), std::invalid_argument) << yaml;
+  }
+}
+
+TEST(ConfigLoad, ReadsInstalledController)
+{
+  const auto config = robot_config::ConfigLoad::load_controller_config("waist_controller");
+  EXPECT_EQ(config.joints, (std::vector<std::string>{"waist_yaw_joint", "waist_roll_joint", "waist_pitch_joint"}));
+}
+
+TEST_F(ConfigFile, LoadsControllerDefaultsAndOverrides)
+{
+  write(R"(defaults: {command_timeout: 0.3, ramp_duration: 0.2, max_kp: 100, max_kd: 2}
+left: {joints: [j2, j1], ramp_duration: 0, max_position: 1.5, max_velocity: 2.5, max_effort: 3, max_kp: 20}
+right: {joints: [j3]}
+)");
+  const auto left = robot_config::ConfigLoad::load_controller_config("left", path);
+  EXPECT_EQ(left.joints, (std::vector<std::string>{"j2", "j1"}));
+  EXPECT_DOUBLE_EQ(left.command_timeout, 0.3);
+  EXPECT_DOUBLE_EQ(left.ramp_duration, 0.0);
+  EXPECT_DOUBLE_EQ(left.max_position, 1.5);
+  EXPECT_DOUBLE_EQ(left.max_velocity, 2.5);
+  EXPECT_DOUBLE_EQ(left.max_effort, 3.0);
+  EXPECT_DOUBLE_EQ(left.max_kp, 20.0);
+  EXPECT_DOUBLE_EQ(left.max_kd, 2.0);
+  const auto right = robot_config::ConfigLoad::load_controller_config("right", path);
+  EXPECT_DOUBLE_EQ(right.max_kp, 100.0);
+  EXPECT_DOUBLE_EQ(right.max_effort, std::numeric_limits<double>::max());
+  EXPECT_DOUBLE_EQ(right.ramp_duration, 0.2);
+  write("left: {joints: [j1]}");
+  const auto minimal = robot_config::ConfigLoad::load_controller_config("left", path);
+  EXPECT_DOUBLE_EQ(minimal.command_timeout, 0.1);
+  EXPECT_DOUBLE_EQ(minimal.ramp_duration, 0.1);
+}
+
+TEST_F(ConfigFile, RejectsInvalidControllerConfig)
+{
+  for(const std::string yaml : {"other: {joints: [a]}", "arm: {}", "arm: {joints: []}", "arm: {joints: a}",
+      "arm: {joints: [a, a]}", "arm: {joints: [a/b]}", "arm: {joints: [null]}", "arm: {joints: ['']}",
+      "arm: {joints: [a], command_timeout: 0}", "arm: {joints: [a], ramp_duration: -1}",
+      "arm: {joints: [a], max_effort: .inf}", "arm: {joints: [a], max_kp: bad}",
+      "arm: {joints: [a], max_kd: -1}", "defaults: []\narm: {joints: [a]}"})
+  {
+    write(yaml);
+    EXPECT_THROW(robot_config::ConfigLoad::load_controller_config("arm", path), std::invalid_argument) << yaml;
+  }
+}
+
+TEST_F(ConfigFile, ReadsTrajectoryModesAndPerJointLimits)
+{
+  write(R"(defaults:
+  control_mode: ruckig
+  trajectory: {max_velocity: 2, max_acceleration: 4, max_jerk: 10}
+arm: {joints: [j2, j1], trajectory: {max_velocity: [1.5, 1]}}
+waist: {joints: [w], control_mode: jtc, trajectory: {duration: 0.5}}
+leg: {joints: [k], control_mode: direct}
+)");
+  const auto arm = robot_config::ConfigLoad::load_controller_config("arm", path);
+  EXPECT_EQ(arm.control_mode, robot_config::ControlMode::kRuckig);
+  EXPECT_EQ(arm.trajectory.max_velocity, (std::vector<double>{1.5, 1.0}));
+  EXPECT_EQ(arm.trajectory.max_acceleration, (std::vector<double>{4.0, 4.0}));
+  EXPECT_EQ(arm.trajectory.max_jerk, (std::vector<double>{10.0, 10.0}));
+  const auto waist = robot_config::ConfigLoad::load_controller_config("waist", path);
+  EXPECT_EQ(waist.control_mode, robot_config::ControlMode::kJtc);
+  EXPECT_DOUBLE_EQ(waist.trajectory.duration, 0.5);
+  EXPECT_EQ(robot_config::ConfigLoad::load_controller_config("leg", path).control_mode, robot_config::ControlMode::kDirect);
+}
+
+TEST_F(ConfigFile, RejectsInvalidTrajectorySettings)
+{
+  for(const std::string entry : {"unknown", "jtc", "jtc, trajectory: {duration: 0}",
+                                 "ruckig, trajectory: {max_velocity: 1, max_acceleration: 2}",
+                                 "ruckig, trajectory: {max_velocity: 1, max_acceleration: -2, max_jerk: 5}",
+                                 "ruckig, trajectory: {max_velocity: [1], max_acceleration: 2, max_jerk: 5}",
+                                 "ruckig, trajectory: {max_velocity: 1, max_acceleration: 2, max_jerk: .inf}"})
+  {
+    write("arm: {joints: [a, b], control_mode: " + entry + "}");
+    EXPECT_THROW(robot_config::ConfigLoad::load_controller_config("arm", path), std::invalid_argument) << entry;
+  }
+}
+}  // namespace

@@ -1,0 +1,52 @@
+cmake_minimum_required(VERSION 3.22)
+project(robot_motion_hardware LANGUAGES CXX)
+
+find_package(ament_cmake REQUIRED)
+find_package(hardware_interface REQUIRED)
+find_package(pluginlib REQUIRED)
+find_package(rclcpp REQUIRED)
+find_package(robot_model_interface REQUIRED)
+find_package(robot_motion_mujoco REQUIRED)
+find_package(tinyxml2_vendor REQUIRED)
+find_package(TinyXML2 REQUIRED)
+find_package(urdf REQUIRED)
+
+# Share the five command fields without linking a controller against the simulator.
+add_library(joint_command INTERFACE)
+target_compile_features(joint_command INTERFACE cxx_std_17)
+target_include_directories(joint_command INTERFACE
+  $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>
+  $<INSTALL_INTERFACE:include>)
+
+# The host only links the description builder. ResourceManager loads the driver via pluginlib.
+add_library(${PROJECT_NAME} SHARED src/mujoco_description.cpp)
+target_compile_features(${PROJECT_NAME} PUBLIC cxx_std_20)
+target_include_directories(${PROJECT_NAME} PUBLIC
+  $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>
+  $<INSTALL_INTERFACE:include>)
+target_link_libraries(${PROJECT_NAME} PUBLIC robot_model_interface::robot_model_interface rclcpp::rclcpp
+  PRIVATE tinyxml2::tinyxml2)
+
+add_library(mujoco_hardware SHARED src/mujoco_hardware.cpp)
+target_compile_features(mujoco_hardware PUBLIC cxx_std_20)
+target_include_directories(mujoco_hardware PUBLIC
+  $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>
+  $<INSTALL_INTERFACE:include>)
+target_link_libraries(mujoco_hardware
+  PUBLIC hardware_interface::hardware_interface rclcpp::rclcpp
+  PRIVATE pluginlib::pluginlib robot_motion_mujoco::mujoco_model urdf::urdf)
+set_target_properties(mujoco_hardware PROPERTIES INSTALL_RPATH "$<TARGET_FILE_DIR:mujoco::mujoco>")
+pluginlib_export_plugin_description_file(hardware_interface mujoco_hardware.xml)
+
+install(DIRECTORY include/ DESTINATION include)
+install(TARGETS ${PROJECT_NAME} mujoco_hardware joint_command EXPORT export_${PROJECT_NAME} LIBRARY DESTINATION lib)
+ament_export_targets(export_${PROJECT_NAME} HAS_LIBRARY_TARGET)
+ament_export_dependencies(robot_model_interface hardware_interface rclcpp)
+
+if(BUILD_TESTING)
+  find_package(ament_cmake_gtest REQUIRED)
+  ament_add_gtest(test_mujoco_hardware test/test_mujoco_hardware.cpp)
+  target_link_libraries(test_mujoco_hardware ${PROJECT_NAME} hardware_interface::hardware_interface
+    robot_motion_mujoco::mujoco_model rclcpp::rclcpp)
+endif()
+ament_package()

@@ -1,0 +1,45 @@
+# cmake-format configuration for ROS 2 / ament CMake projects.
+# Format with: cmake-format -i CMakeLists.txt
+
+line_width: 120
+tab_size: 2
+use_tabchars: false
+separate_ctrl_name_with_space: false
+separate_fn_name_with_space: false
+dangle_parens: false
+max_pargs_hwrap: 6
+max_subgroups_hwrap: 3
+max_rows_cmdline: 2
+max_prefix_chars: 4
+max_lines_hwrap: 2
+line_ending: unix
+
+# Keep command spelling and argument order as authored. This is important for
+# ament dependency lists, install rules, and component registration blocks.
+command_case: lower
+keyword_case: upper
+autosort: false
+enable_sort: false
+
+# CMake control flow and blocks.
+format:
+  line_width: 120
+  tab_size: 2
+  use_tabchars: false
+  dangle_parens: false
+  separate_ctrl_name_with_space: false
+  separate_fn_name_with_space: false
+  max_pargs_hwrap: 6
+  max_subgroups_hwrap: 3
+  max_rows_cmdline: 2
+  max_prefix_chars: 4
+  max_lines_hwrap: 2
+  line_ending: unix
+
+# Keep comments readable and retain manually placed blank lines.
+markup:
+  enable_markup: false
+  first_comment_is_literal: false
+
+# Do not reformat generated CMake package configuration files.
+additional_commands: {}

@@ -1,0 +1,126 @@
+# WQP 使用 weight 作为平方误差的系数。HQP 按 priority 从小到大分层，同层使用 weight。
+# 末端目标、腰部保持位置和双臂自然姿态由调用方传入。底盘参与两个末端的跟踪，不指定底盘速度。
+whole_body_tracking:
+  # WQP、HQP 和 Hybrid 共用的数值求解器。type 选择后端，目前支持 proxqp。
+  qp_solver:
+    type: proxqp
+    proxqp:
+      eps_abs: 1.0e-5    # 绝对收敛容差
+      eps_rel: 0.0       # 相对收敛容差
+      max_iter: 100      # 最大外层迭代次数
+      warm_start: true   # WQP 和 HQP 首层可热启动。HQP 后续层的零空间基可能变化，每帧重新求解。
+      verbose: false
+
+  # CartesianTask，增益单位为 1/s。WQP 提高末端跟踪相对双臂姿态和可操度的权重。
+  left_ee_tracking:
+    frame: Link_L_Gripper
+    position_gain: 20.0
+    orientation_gain: 10.0
+    weight: 20.0
+    priority: 0
+
+  right_ee_tracking:
+    frame: Link_R_Gripper
+    position_gain: 20.0
+    orientation_gain: 10.0
+    weight: 20.0
+    priority: 0
+
+  # JointPostureTask，按关节名从当前活动关节中提取对应的参考值。
+  waist_posture:
+    joints: [Joint_Waist, Joint_Hip, Joint_Knee, Joint_Ankle]
+    gain: 1.0
+    weight: 5.0  # 优先保持启动时的腰部姿态，双臂难以跟踪时仍可协同。
+    priority: 1
+
+  # 可操度任务按 joint_prefix 从此列表选取单臂关节，每侧必须按肩到腕的运动链顺序排列。
+  arm_posture:
+    joints:
+      - Joint_L_Shoulder_P
+      - Joint_L_Shoulder_R
+      - Joint_L_Shoulder_Y
+      - Joint_L_Elbow_P
+      - Joint_L_Wrist_P
+      - Joint_L_Wrist_Y
+      - Joint_L_Wrist_R
+      - Joint_R_Shoulder_P
+      - Joint_R_Shoulder_R
+      - Joint_R_Shoulder_Y
+      - Joint_R_Elbow_P
+      - Joint_R_Wrist_P
+      - Joint_R_Wrist_Y
+      - Joint_R_Wrist_R
+    gain: 1.0
+    weight: 0.01
+    priority: 1
+
+  # ManipulabilityTask 复用同侧末端跟踪的 TCP。单臂目标速度为 gain × Yoshikawa 可操度梯度。
+  # 与姿态任务同层，避免 HQP 在改善可操度前锁定全部手臂关节。参数为初始调试值。
+  left_manipulability:
+    enabled: true
+    joint_prefix: Joint_L_
+    gain: 0.5
+    weight: 0.01
+    priority: 1
+
+  right_manipulability:
+    enabled: true
+    joint_prefix: Joint_R_
+    gain: 0.5
+    weight: 0.01
+    priority: 1
+
+  # RegularizationTask，覆盖全部活动自由度，包含底盘。
+  regularization:
+    # 同层惩罚与上一条已下发速度的偏差，首帧采用实测速度。0 关闭，增大会减缓响应。
+    smoothing_weight: 0.002
+    weight: 0.002
+    priority: 2
+
+  # 位置关节以上一次通过校验并已下发的指令为积分起点。底盘始终使用实测里程计。
+  command_reference:
+    enabled: true
+    max_joint_lead: 0.07       # rad，限制指令相对实测位置的超前量，预留制动距离
+    tracking_error_stop: 0.20  # rad，任一位置关节跟踪误差超限时停止跟踪
+    max_gap_s: 0.05            # s，已下发指令之间允许的最大间隔
+
+  constraints:
+    # 平地四轮支撑，Link_Base 原点位于地面。根据 H01 四个转向轴的位置近似接触矩形。
+    # 用实测姿态、速度及相邻指令速度差估算地面合力和力矩。未计入额外负载和手部外力。
+    centroidal:
+      enabled: true
+      support_x: [-0.1975, 0.3025]  # m，后、前边界
+      support_y: [-0.235, 0.235]    # m，右、左边界
+      margin: 0.03                  # m，各边向内收缩的 ZMP 余量
+      min_normal_force_ratio: 0.1   # 地面法向合力下限与静态重力之比
+
+    # 按活动关节名匹配。双臂限值与微分 IK 的 robot_end_position_follow/config/follow.yaml 对齐。
+    # command_margin (rad) 在 URDF 两端各预留一次。已在余量区时可保持或退回。
+    # max_velocity (rad/s) 与 URDF 的正速度上限取较小值。max_acceleration 单位为 rad/s²。
+    joints:
+      Joint_Waist:        {command_margin: 0.03, max_velocity: 1.0, max_acceleration: 3.0}
+      Joint_Hip:          {command_margin: 0.03, max_velocity: 1.0, max_acceleration: 3.0}
+      Joint_Knee:         {command_margin: 0.03, max_velocity: 1.0, max_acceleration: 3.0}
+      Joint_Ankle:        {command_margin: 0.03, max_velocity: 1.0, max_acceleration: 3.0}
+      Joint_Head_Y:       {command_margin: 0.03, max_velocity: 2.0, max_acceleration: 5.0}
+      Joint_Head_P:       {command_margin: 0.03, max_velocity: 2.0, max_acceleration: 5.0}
+      Joint_L_Shoulder_P: {command_margin: 0.03, max_velocity: 3.0, max_acceleration: 50.0}
+      Joint_L_Shoulder_R: {command_margin: 0.03, max_velocity: 3.0, max_acceleration: 50.0}
+      Joint_L_Shoulder_Y: {command_margin: 0.03, max_velocity: 3.0, max_acceleration: 50.0}
+      Joint_L_Elbow_P:    {command_margin: 0.03, max_velocity: 3.0, max_acceleration: 50.0}
+      Joint_L_Wrist_P:    {command_margin: 0.03, max_velocity: 3.0, max_acceleration: 50.0}
+      Joint_L_Wrist_Y:    {command_margin: 0.03, max_velocity: 3.0, max_acceleration: 50.0}
+      Joint_L_Wrist_R:    {command_margin: 0.03, max_velocity: 3.0, max_acceleration: 50.0}
+      Joint_R_Shoulder_P: {command_margin: 0.03, max_velocity: 3.0, max_acceleration: 50.0}
+      Joint_R_Shoulder_R: {command_margin: 0.03, max_velocity: 3.0, max_acceleration: 50.0}
+      Joint_R_Shoulder_Y: {command_margin: 0.03, max_velocity: 3.0, max_acceleration: 50.0}
+      Joint_R_Elbow_P:    {command_margin: 0.03, max_velocity: 3.0, max_acceleration: 50.0}
+      Joint_R_Wrist_P:    {command_margin: 0.03, max_velocity: 3.0, max_acceleration: 50.0}
+      Joint_R_Wrist_Y:    {command_margin: 0.03, max_velocity: 3.0, max_acceleration: 50.0}
+      Joint_R_Wrist_R:    {command_margin: 0.03, max_velocity: 3.0, max_acceleration: 50.0}
+
+    # 底盘本体坐标系各轴的对称上限。vx、vy 用 m/s 和 m/s²，wz 用 rad/s 和 rad/s²。
+    base:
+      vx: {max_velocity: 0.3, max_acceleration: 0.5}
+      vy: {max_velocity: 0.3, max_acceleration: 0.5}
+      wz: {max_velocity: 0.5, max_acceleration: 1.0}

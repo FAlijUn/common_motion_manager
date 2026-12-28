@@ -1,0 +1,18 @@
+<?xml version="1.0"?>
+<package format="3">
+  <name>robot_analysis</name>
+  <version>0.1.0</version>
+  <description>Control cycle trace analysis and Cartesian action chunk replay.</description>
+  <maintainer email="zhou.fang@gigaai.cc">zhoufang</maintainer>
+  <license>Apache-2.0</license>
+  <buildtool_depend>ament_cmake</buildtool_depend>
+  <depend>hardware_interface</depend>
+  <exec_depend>ament_index_python</exec_depend>
+  <exec_depend>python3-matplotlib</exec_depend>
+  <exec_depend>rclpy</exec_depend>
+  <exec_depend>robot_task_msg</exec_depend>
+  <exec_depend>rosidl_runtime_py</exec_depend>
+  <test_depend>ament_cmake_gtest</test_depend>
+  <test_depend>robot_motion_mock</test_depend>
+  <export><build_type>ament_cmake</build_type></export>
+</package>

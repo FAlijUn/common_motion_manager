@@ -1,0 +1,12 @@
+# Loaded by FollowEndPosition when robot.motion_backend is curobo.
+curobo_lm:
+  iterations: 8
+  optimization_dt: 0.1    # s, used by LM and the joint target servo
+  position_weight: 10000.0
+  orientation_weight: 1000.0
+  velocity_weight: 1.0
+  acceleration_weight: 1.0
+  servo:
+    position_gain: 0.0
+    velocity_damping: 0.1
+    max_jerk_rad_s3: 500.0

@@ -1,0 +1,33 @@
+<?xml version="1.0"?>
+<package format="3">
+  <name>moveit_robot_model</name>
+  <version>2.5.10</version>
+  <description>MoveIt robot model, planning scene and collision libraries for control_framework, from the gg_control Humble sources.</description>
+  <maintainer email="zhou.fang@gigaai.cc">zhoufang</maintainer>
+  <license>Apache-2.0</license>
+  <buildtool_depend>ament_cmake</buildtool_depend>
+  <depend>angles</depend>
+  <depend>eigen</depend>
+  <depend>eigen_stl_containers</depend>
+  <depend>geometric_shapes</depend>
+  <depend>geometry_msgs</depend>
+  <depend>moveit_msgs</depend>
+  <depend>random_numbers</depend>
+  <depend>rclcpp</depend>
+  <depend>srdfdom</depend>
+  <depend>urdfdom_headers</depend>
+  <depend>boost</depend>
+  <depend>libfcl-dev</depend>
+  <depend>octomap</depend>
+  <depend>octomap_msgs</depend>
+  <depend>pluginlib</depend>
+  <depend>tf2_eigen</depend>
+  <depend>tf2_geometry_msgs</depend>
+  <depend>sensor_msgs</depend>
+  <depend>std_msgs</depend>
+  <depend>trajectory_msgs</depend>
+  <depend>visualization_msgs</depend>
+  <test_depend>ament_cmake_gtest</test_depend>
+  <test_depend>urdf</test_depend>
+  <export><build_type>ament_cmake</build_type></export>
+</package>

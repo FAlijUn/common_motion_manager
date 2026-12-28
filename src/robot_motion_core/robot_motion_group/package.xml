@@ -1,0 +1,13 @@
+<?xml version="1.0"?>
+<package format="3">
+  <name>robot_motion_group</name>
+  <version>0.1.0</version>
+  <description>Named robot part selections for motion tasks.</description>
+  <maintainer email="zhou.fang@gigaai.cc">zhoufang</maintainer>
+  <license>Apache-2.0</license>
+  <buildtool_depend>ament_cmake</buildtool_depend>
+  <depend>ament_index_cpp</depend>
+  <depend>yaml_cpp_vendor</depend>
+  <exec_depend>robot_config</exec_depend>
+  <export><build_type>ament_cmake</build_type></export>
+</package>

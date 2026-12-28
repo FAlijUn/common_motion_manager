@@ -1,0 +1,14 @@
+# Registered task key (e.g. home) or built-in scheduler command (pause, reset).
+string action_cmd
+# Optional JSON object for this task instance. An empty string is equivalent to {}.
+string param
+---
+bool success
+# Task: SUCCEEDED, CANCELED, FAILED or FAULT. Successful pause/reset: PAUSED/IDLE.
+string state
+string message
+---
+string action_cmd
+# PREPARING, SWITCHING, RUNNING, CANCELING, PAUSING or RESETTING.
+string state
+float64 elapsed_s

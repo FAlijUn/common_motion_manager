@@ -1,0 +1,91 @@
+# 各控制器可在 joints 同级覆盖公共参数。时间单位为秒。
+defaults:
+  control_mode: direct  # direct、ruckig 或 jtc
+  # Ruckig 示例见 left_arm_controller，JTC 示例见 waist_controller。
+  # 启用时取消对应组内 control_mode 和整个 trajectory 配置块的注释。
+  # 轨迹执行期间，上层需在 command_timeout 到期前重发完整目标，相同目标不会重启轨迹。
+  command_timeout: 0.1
+  ramp_duration: 0.1
+  # 以下为指令限幅示例。取消注释后所有组默认生效，也可复制到指定组的 joints 同级单独设置。
+  # 每项只接受一个非负数，组内关节共用。请按实际关节能力调整，未设置时控制器不额外限幅。
+  # max_position: 3.14  # 目标位置绝对值上限，rad
+  # max_velocity: 2.0   # 目标速度绝对值上限，rad/s，Ruckig 模式下须大于 0
+  # max_effort: 20.0    # 前馈力矩绝对值上限，N·m，合成力矩另由硬件按关节限幅
+  # max_kp: 100.0       # 刚度增益上限，N·m/rad
+  # max_kd: 5.0         # 阻尼增益上限，N·m·s/rad
+
+left_leg_controller:
+  joints:
+    - left_hip_pitch_joint
+    - left_hip_roll_joint
+    - left_hip_yaw_joint
+    - left_knee_joint
+    - left_ankle_pitch_joint
+    - left_ankle_roll_joint
+
+right_leg_controller:
+  joints:
+    - right_hip_pitch_joint
+    - right_hip_roll_joint
+    - right_hip_yaw_joint
+    - right_knee_joint
+    - right_ankle_pitch_joint
+    - right_ankle_roll_joint
+
+waist_controller:
+  # JTC 示例：腰部三个关节用三次样条插值，在 0.5 秒内到达目标。
+  # control_mode: jtc
+  # trajectory:
+  #   duration: 0.5  # 单段轨迹时长，单位为秒，必须大于 0
+  joints:
+    - waist_yaw_joint
+    - waist_roll_joint
+    - waist_pitch_joint
+
+left_arm_controller:
+  # Ruckig 示例：左臂七个关节同步到达目标。示例值需按实际关节能力调整。
+  # 三项上限均为正数，可用单个数值统一设置，或按下方 joints 顺序逐关节设置。
+  # control_mode: ruckig
+  # trajectory:
+  #   max_velocity: [1.5, 1.5, 1.5, 1.5, 1.0, 1.0, 1.0]  # 最大速度，rad/s
+  #   max_acceleration: 3.0  # 最大加速度，rad/s²
+  #   max_jerk: 12.0         # 最大加加速度，rad/s³
+  joints:
+    - left_shoulder_pitch_joint
+    - left_shoulder_roll_joint
+    - left_shoulder_yaw_joint
+    - left_elbow_joint
+    - left_wrist_roll_joint
+    - left_wrist_pitch_joint
+    - left_wrist_yaw_joint
+
+right_arm_controller:
+  joints:
+    - right_shoulder_pitch_joint
+    - right_shoulder_roll_joint
+    - right_shoulder_yaw_joint
+    - right_elbow_joint
+    - right_wrist_roll_joint
+    - right_wrist_pitch_joint
+    - right_wrist_yaw_joint
+
+# 仅安装灵巧手时加载以下两个控制器。
+left_hand_controller:
+  joints:
+    - left_hand_thumb_0_joint
+    - left_hand_thumb_1_joint
+    - left_hand_thumb_2_joint
+    - left_hand_middle_0_joint
+    - left_hand_middle_1_joint
+    - left_hand_index_0_joint
+    - left_hand_index_1_joint
+
+right_hand_controller:
+  joints:
+    - right_hand_thumb_0_joint
+    - right_hand_thumb_1_joint
+    - right_hand_thumb_2_joint
+    - right_hand_middle_0_joint
+    - right_hand_middle_1_joint
+    - right_hand_index_0_joint
+    - right_hand_index_1_joint

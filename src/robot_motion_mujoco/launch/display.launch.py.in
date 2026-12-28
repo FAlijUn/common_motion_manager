@@ -1,0 +1,45 @@
+import os
+from pathlib import Path
+import subprocess
+import tempfile
+
+from ament_index_python.packages import get_package_prefix
+from launch import LaunchDescription
+from launch.actions import DeclareLaunchArgument, ExecuteProcess, OpaqueFunction, RegisterEventHandler, Shutdown
+from launch.event_handlers import OnShutdown
+from launch.substitutions import LaunchConfiguration
+
+
+def start_viewer(context):
+    viewer = LaunchConfiguration("viewer").perform(context)
+    preview = Path(get_package_prefix("robot_motion_mujoco")) / "lib/robot_motion_mujoco/model_preview"
+    if viewer == "none":
+        subprocess.run([preview], check=True)
+        return []
+
+    # Studio and simulate load a compiled snapshot. Keep it available for reload until exit.
+    directory = tempfile.TemporaryDirectory(prefix="robot_motion_mujoco_")
+    model = Path(directory.name) / "robot.mjb"
+    subprocess.run([preview, model], check=True)
+    env = os.environ.copy()
+    # Containers without a desktop session may lack a private runtime directory.
+    env.setdefault("XDG_RUNTIME_DIR", directory.name)
+    if viewer == "studio":
+        for key in ("__NV_PRIME_RENDER_OFFLOAD", "__VK_LAYER_NV_optimus", "__GLX_VENDOR_LIBRARY_NAME"):
+            env.pop(key, None)
+        env["SDL_VIDEODRIVER"] = "x11"
+        command = ["@MUJOCO_BIN@/mujoco_studio", "--gfx=vulkan", f"--model_file={model}"]
+    else:
+        env.update(__NV_PRIME_RENDER_OFFLOAD="1", __GLX_VENDOR_LIBRARY_NAME="nvidia")
+        command = ["@MUJOCO_BIN@/simulate", str(model)]
+    return [
+        RegisterEventHandler(OnShutdown(on_shutdown=[OpaqueFunction(function=lambda _: directory.cleanup())])),
+        ExecuteProcess(cmd=command, env=env, output="screen", on_exit=Shutdown(reason="MuJoCo closed")),
+    ]
+
+
+def generate_launch_description():
+    return LaunchDescription([
+        DeclareLaunchArgument("viewer", default_value="studio", choices=["studio", "simulate", "none"]),
+        OpaqueFunction(function=start_viewer),
+    ])

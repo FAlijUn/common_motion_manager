@@ -1,0 +1,8 @@
+add_library(moveit_planning_scene SHARED
+  src/planning_scene.cpp)
+target_link_libraries(moveit_planning_scene PUBLIC moveit_kinematic_constraints moveit_trajectory_processing)
+ament_target_dependencies(moveit_planning_scene PUBLIC octomap_msgs)
+include(GenerateExportHeader)
+generate_export_header(moveit_planning_scene)
+target_include_directories(moveit_planning_scene PUBLIC $<BUILD_INTERFACE:${CMAKE_CURRENT_BINARY_DIR}>)
+install(FILES ${CMAKE_CURRENT_BINARY_DIR}/moveit_planning_scene_export.h DESTINATION include/${PROJECT_NAME})

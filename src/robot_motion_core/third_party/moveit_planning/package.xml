@@ -1,0 +1,18 @@
+<?xml version="1.0"?>
+<package format="3">
+  <name>moveit_planning</name>
+  <version>2.5.10</version>
+  <description>MoveIt planning scene and current state monitors from the gg_control Humble sources.</description>
+  <maintainer email="zhou.fang@gigaai.cc">zhoufang</maintainer>
+  <license>Apache-2.0</license>
+  <buildtool_depend>ament_cmake</buildtool_depend>
+  <depend>moveit_robot_model</depend>
+  <depend>moveit_occupancy_map_monitor</depend>
+  <depend>ament_index_cpp</depend>
+  <depend>urdf</depend>
+  <depend>message_filters</depend>
+  <depend>tf2_msgs</depend>
+  <depend>tf2_ros</depend>
+  <depend>pluginlib</depend>
+  <export><build_type>ament_cmake</build_type></export>
+</package>

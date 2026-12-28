@@ -1,0 +1,14 @@
+<?xml version="1.0"?>
+<package format="3">
+  <name>behaviortree_cpp</name>
+  <version>4.10.0</version>
+  <description>Architecture-selected BehaviorTree.CPP headers and shared library.</description>
+  <maintainer email="zhou.fang@gigaai.cc">zhoufang</maintainer>
+  <license>Apache-2.0</license>
+  <buildtool_depend>ament_cmake</buildtool_depend>
+  <exec_depend>ament_index_cpp</exec_depend>
+  <exec_depend>libtinyxml2-dev</exec_depend>
+  <exec_depend>sqlite3</exec_depend>
+  <exec_depend>libzmq3-dev</exec_depend>
+  <export><build_type>ament_cmake</build_type></export>
+</package>

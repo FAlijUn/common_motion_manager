@@ -1,0 +1,19 @@
+<?xml version="1.0"?>
+<package format="3">
+  <name>robot_solver_interface</name>
+  <version>0.1.0</version>
+  <description>Differential IK solvers and whole-body IK solver interfaces.</description>
+  <maintainer email="zhou.fang@gigaai.cc">zhoufang</maintainer>
+  <license>Apache-2.0</license>
+  <buildtool_depend>ament_cmake</buildtool_depend>
+  <depend>curobo_cpp_runtime</depend>
+  <depend>eigen</depend>
+  <build_depend>proxsuite</build_depend>
+  <depend>ament_index_cpp</depend>
+  <depend>urdf</depend>
+  <depend>yaml_cpp_vendor</depend>
+  <depend>robot_kinematics_interface</depend>
+  <test_depend>ament_cmake_gtest</test_depend>
+  <test_depend>robot_motion_backend_factory</test_depend>
+  <export><build_type>ament_cmake</build_type></export>
+</package>

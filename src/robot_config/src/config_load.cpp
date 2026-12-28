@@ -1,0 +1,286 @@
+#include <robot_config/config_load.hpp>
+
+#include <ament_index_cpp/get_package_share_directory.hpp>
+#include <yaml-cpp/yaml.h>
+
+#include <cmath>
+#include <limits>
+#include <stdexcept>
+#include <unordered_set>
+
+namespace robot_config
+{
+namespace
+{
+std::filesystem::path config_path(const char* filename = "")
+{
+  return std::filesystem::path(ament_index_cpp::get_package_share_directory("robot_config")) / "config" / filename;
+}
+
+YAML::Node read_yaml(const std::string& file)
+{
+  try
+  {
+    return YAML::LoadFile(file);
+  }
+  catch(const YAML::Exception& error)
+  {
+    throw std::runtime_error(file + ": " + error.what());
+  }
+}
+
+void read_trajectory(const YAML::Node& settings, const std::string& context, ControllerConfig& config)
+{
+  if(const auto mode = settings["control_mode"])
+  {
+    const auto name = mode.as<std::string>("");
+    if(name == "direct")
+    {
+      config.control_mode = ControlMode::kDirect;
+    }
+    else if(name == "ruckig")
+    {
+      config.control_mode = ControlMode::kRuckig;
+    }
+    else if(name == "jtc")
+    {
+      config.control_mode = ControlMode::kJtc;
+    }
+    else
+    {
+      throw std::invalid_argument(context + ".control_mode must be direct, ruckig or jtc");
+    }
+  }
+
+  const auto trajectory = settings["trajectory"];
+  if(!trajectory)
+  {
+    return;
+  }
+  if(!trajectory.IsMap())
+  {
+    throw std::invalid_argument(context + ".trajectory must be a mapping");
+  }
+  const auto positive = [&](const YAML::Node& node, const char* key) {
+    const double value = node.as<double>(std::numeric_limits<double>::quiet_NaN());
+    if(!std::isfinite(value) || value <= 0)
+    {
+      throw std::invalid_argument(context + ".trajectory." + key + " must contain positive finite values");
+    }
+    return value;
+  };
+  const auto read_limits = [&](const char* key, std::vector<double>& values) {
+    const auto node = trajectory[key];
+    if(!node)
+    {
+      return;
+    }
+    if(node.IsScalar())
+    {
+      values.assign(config.joints.size(), positive(node, key));
+      return;
+    }
+    if(!node.IsSequence() || node.size() != config.joints.size())
+    {
+      throw std::invalid_argument(context + ".trajectory." + key + " requires one value per joint or a scalar");
+    }
+    values.resize(node.size());
+    for(std::size_t i = 0; i < node.size(); ++i)
+    {
+      values[i] = positive(node[i], key);
+    }
+  };
+  if(trajectory["duration"]) config.trajectory.duration = positive(trajectory["duration"], "duration");
+  read_limits("max_velocity", config.trajectory.max_velocity);
+  read_limits("max_acceleration", config.trajectory.max_acceleration);
+  read_limits("max_jerk", config.trajectory.max_jerk);
+}
+}  // namespace
+
+RobotConfig ConfigLoad::load_robot_config()
+{
+  return load_robot_config(config_path("robot_config.yaml"));
+}
+
+RobotConfig ConfigLoad::load_robot_config(const std::filesystem::path& path)
+{
+  const auto file = path.string();
+  const auto document = read_yaml(file);
+  if(!document.IsMap() || !document["robot"] || !document["robot"].IsMap())
+  {
+    throw std::invalid_argument(file + ": expected a robot mapping");
+  }
+  const auto robot = document["robot"];
+  const auto read_name = [&](const char* key, const std::string& fallback = "") {
+    const auto value = robot[key];
+    if(value && value.IsScalar() && value.Scalar().find_first_not_of(" \t\r\n") != std::string::npos)
+    {
+      return value.Scalar();
+    }
+    if(!fallback.empty() && (!value || value.IsNull() || value.IsScalar()))
+    {
+      return fallback;
+    }
+    throw std::invalid_argument(file + ": expected a nonempty name for robot." + key);
+  };
+
+  RobotConfig config;
+  config.motion_backend = read_name("motion_backend");
+  if(config.motion_backend != "moveit" && config.motion_backend != "curobo")
+  {
+    throw std::invalid_argument(file + ": robot.motion_backend must be moveit or curobo");
+  }
+  config.robot_body = read_name("robot_body");
+  config.end_effector = read_name("end_effector", config.end_effector);
+  if(robot["base_type"])
+  {
+    const auto type = read_name("base_type");
+    if(type == "fixed")
+    {
+      config.base_type = BaseType::kFixed;
+    }
+    else if(type == "floating")
+    {
+      config.base_type = BaseType::kFloating;
+    }
+    else
+    {
+      throw std::invalid_argument(file + ": robot.base_type must be fixed or floating");
+    }
+  }
+  return config;
+}
+
+std::filesystem::path ConfigLoad::body_config_directory(const std::string& robot_body)
+{
+  const std::filesystem::path body(robot_body);
+  if(body.empty() || body.has_parent_path() || body == "." || body == "..")
+  {
+    throw std::invalid_argument("Invalid robot.robot_body: " + robot_body);
+  }
+  return config_path() / body;
+}
+
+RobotGroups ConfigLoad::load_robot_groups()
+{
+  return load_robot_groups(body_config_directory(load_robot_config().robot_body) / "robot_groups.yaml");
+}
+
+RobotGroups ConfigLoad::load_robot_groups(const std::filesystem::path& path)
+{
+  const auto file = path.string();
+  const auto document = read_yaml(file);
+  if(!document.IsMap() || !document["groups"].IsMap() || document["groups"].size() == 0)
+  {
+    throw std::invalid_argument(file + ": expected a nonempty groups mapping");
+  }
+  RobotGroups result;
+  std::unordered_set<std::string> controllers;
+  for(const auto& entry : document["groups"])
+  {
+    const auto name = entry.first.as<std::string>("");
+    const auto group = entry.second;
+    if(name.empty() || name.find_first_of("/ \t\r\n") != std::string::npos || !group.IsMap() ||
+       group["type"].as<std::string>("") != "joint")
+    {
+      throw std::invalid_argument(file + ": invalid or unsupported joint group: " + name);
+    }
+    const auto controller = group["controller"].as<std::string>("");
+    bool optional = false;
+    if(group["optional"] && !YAML::convert<bool>::decode(group["optional"], optional))
+    {
+      throw std::invalid_argument(file + ": invalid optional flag for " + name);
+    }
+    if(controller.empty() || controller == "defaults" || controller.find_first_of("/ \t\r\n") != std::string::npos ||
+       !controllers.insert(controller).second ||
+       !result.groups.emplace(name, RobotGroup{controller, optional}).second)
+    {
+      throw std::invalid_argument(file + ": invalid or duplicate controller/group: " + name);
+    }
+  }
+  return result;
+}
+
+ControllerConfig ConfigLoad::load_controller_config(const std::string& controller_name)
+{
+  const auto directory = body_config_directory(load_robot_config().robot_body);
+  return load_controller_config(controller_name, directory / "joint_command_controller_config.yaml");
+}
+
+ControllerConfig ConfigLoad::load_controller_config(const std::string& controller_name, const std::filesystem::path& path)
+{
+  const auto file = path.string();
+  const auto document = read_yaml(file);
+  const auto context = file + ": " + controller_name;
+  if(!document.IsMap() || controller_name.empty() || controller_name == "defaults" ||
+     !document[controller_name] || !document[controller_name].IsMap())
+  {
+    throw std::invalid_argument(context + ": expected a controller mapping");
+  }
+
+  const auto controller = document[controller_name];
+  const auto joints = controller["joints"];
+  if(!joints || !joints.IsSequence() || joints.size() == 0)
+  {
+    throw std::invalid_argument(context + ".joints must be a nonempty sequence");
+  }
+
+  ControllerConfig config;
+  std::unordered_set<std::string> names;
+  for(const auto& joint : joints)
+  {
+    if(!joint.IsScalar() || joint.Scalar().empty() || joint.Scalar().find_first_of("/ \t\r\n") != std::string::npos ||
+       !names.insert(joint.Scalar()).second)
+    {
+      throw std::invalid_argument(context + ".joints contains an invalid or duplicate joint name");
+    }
+    config.joints.push_back(joint.Scalar());
+  }
+
+  const auto read_settings = [&](const YAML::Node& settings, const std::string& section) {
+    if(!settings.IsMap())
+    {
+      throw std::invalid_argument(file + ": expected a mapping for " + section);
+    }
+    const auto read = [&](const char* key, double& target) {
+      const auto value = settings[key];
+      if(!value) return;
+      const double number = value.as<double>(std::numeric_limits<double>::quiet_NaN());
+      if(!std::isfinite(number) || number < 0)
+      {
+        throw std::invalid_argument(file + ": " + section + "." + key + " must be finite and nonnegative");
+      }
+      target = number;
+    };
+    read_trajectory(settings, file + ": " + section, config);
+    read("command_timeout", config.command_timeout);
+    read("ramp_duration", config.ramp_duration);
+    read("max_position", config.max_position);
+    read("max_velocity", config.max_velocity);
+    read("max_effort", config.max_effort);
+    read("max_kp", config.max_kp);
+    read("max_kd", config.max_kd);
+    if(config.command_timeout <= 0)
+    {
+      throw std::invalid_argument(file + ": " + section + ".command_timeout must be positive");
+    }
+  };
+  if(document["defaults"]) read_settings(document["defaults"], "defaults");
+  read_settings(controller, controller_name);
+  const auto& trajectory = config.trajectory;
+  if(config.control_mode == ControlMode::kJtc && trajectory.duration <= 0)
+  {
+    throw std::invalid_argument(context + ": jtc requires trajectory.duration");
+  }
+  if(config.control_mode == ControlMode::kRuckig && config.max_velocity <= 0)
+  {
+    throw std::invalid_argument(context + ": ruckig requires a positive group max_velocity");
+  }
+  if(config.control_mode == ControlMode::kRuckig &&
+     (trajectory.max_velocity.empty() || trajectory.max_acceleration.empty() || trajectory.max_jerk.empty()))
+  {
+    throw std::invalid_argument(context + ": ruckig requires trajectory.max_velocity, max_acceleration and max_jerk");
+  }
+  return config;
+}
+}  // namespace robot_config

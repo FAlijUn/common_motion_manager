@@ -1,0 +1,10 @@
+# 任务使用组名，控制器实例名与 joint_command_controller_config.yaml 对应。
+# optional 仅在装配后的模型中整组关节都不存在时允许跳过。
+groups:
+  left_leg:   {type: joint, controller: left_leg_controller}
+  right_leg:  {type: joint, controller: right_leg_controller}
+  waist:      {type: joint, controller: waist_controller}
+  left_arm:   {type: joint, controller: left_arm_controller}
+  right_arm:  {type: joint, controller: right_arm_controller}
+  left_hand:  {type: joint, controller: left_hand_controller, optional: true}
+  right_hand: {type: joint, controller: right_hand_controller, optional: true}

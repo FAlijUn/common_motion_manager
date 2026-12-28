@@ -1,0 +1,13 @@
+<?xml version="1.0"?>
+<package format="3">
+  <name>moveit_occupancy_map_monitor</name>
+  <version>2.5.10</version>
+  <description>MoveIt occupancy map monitoring library from the gg_control Humble sources.</description>
+  <maintainer email="zhou.fang@gigaai.cc">zhoufang</maintainer>
+  <license>Apache-2.0</license>
+  <buildtool_depend>ament_cmake</buildtool_depend>
+  <depend>moveit_robot_model</depend>
+  <depend>pluginlib</depend>
+  <depend>tf2_ros</depend>
+  <export><build_type>ament_cmake</build_type></export>
+</package>

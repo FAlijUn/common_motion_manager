@@ -1,0 +1,5 @@
+robot:
+  motion_backend: moveit  # moveit 或 curobo
+  robot_body: unitree_g1
+  base_type: floating  # fixed 固定基座，floating 浮动基座
+  end_effector:   # 留空或 none 仅加载本体，unitree_g1 加载双灵巧手，unitree_g1_rubber 加载双橡胶手
