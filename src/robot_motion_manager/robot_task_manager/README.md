@@ -1,10 +1,10 @@
 # RobotTaskManager 单任务服务
 
-`task_action_server` 提供 [ExecuteTask](../robot_task_msg/action/ExecuteTask.action) 接口，默认地址为 `/robot_task_manager/execute_task`。当前注册了 `home`。构造 `RobotTaskManager` 只加载配置和模型，模型预览不会启动硬件、控制循环或 Action Server。
+`robot_task_manager_node` 提供 [ExecuteTask](../robot_task_msg/action/ExecuteTask.action) 接口，默认地址为 `/robot_task_manager/execute_task`。当前注册了 `home`。构造 `RobotTaskManager` 只加载配置和模型，模型预览不会启动硬件、控制循环或 Action Server。
 
 ## 在 G1 仿真中运行
 
-下面的命令在 `control_framework` 容器内执行。示例使用 [固定基座配置](test/control.yaml) 模拟外部支撑。省略配置路径时使用已安装的 `robot_config.yaml`，其中默认基座为浮动。Home 需要外部支撑，不负责平衡控制、操作吊架或持续保持姿态。
+下面的命令假设仓库根目录挂载到容器内的 `/workspace`。服务端直接读取已安装的 [robot_config.yaml](../../robot_config/config/robot_config.yaml)。默认基座为浮动，运行示例前请将 `robot.base_type` 改为 `fixed`，再构建以模拟外部支撑。Home 需要外部支撑，不负责平衡控制、操作吊架或持续保持姿态。
 
 在第一个终端编译并启动服务端。
 
@@ -13,7 +13,7 @@ cd /workspace
 source /opt/ros/humble/setup.bash
 colcon build --packages-up-to robot_task_manager --cmake-args -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=ON
 source install/setup.bash
-ros2 run robot_task_manager task_action_server robot_motion_manager/robot_task_manager/test/control.yaml
+ros2 run robot_task_manager robot_task_manager_node
 ```
 
 在第二个终端提交任务。

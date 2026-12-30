@@ -26,7 +26,7 @@
 以下示例在 **无图形窗口的 MuJoCo 仿真** 中运行。G1 先让双腿和腰部回位，同时保持双臂的初始姿态。下半身稳定后，双臂开始回位，双腿和腰部继续接收保持目标。
 
 > [!IMPORTANT]
-> 示例使用[固定基座配置](src/robot_motion_manager/robot_task_manager/test/control.yaml)模拟骨盆支撑。仓库默认配置为浮动基座，当前没有自主平衡控制器。Home 成功后停止刷新目标，持续保持姿态需要后续控制器接管。
+> 仓库默认使用浮动基座，当前没有自主平衡控制器。运行此示例前，请将 [robot_config.yaml](src/robot_config/config/robot_config.yaml) 中的 `robot.base_type` 改为 `fixed`，再按下文构建，以固定基座模拟骨盆支撑。Home 成功后停止刷新目标，持续保持姿态需要后续控制器接管。
 
 ### 1. 准备环境
 
@@ -68,8 +68,7 @@ colcon build --packages-up-to robot_task_manager robot_motion_rviz robot_motion_
   --parallel-workers 3 --cmake-args -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=ON
 source install/setup.bash
 
-ros2 run robot_task_manager task_action_server \
-  src/robot_motion_manager/robot_task_manager/test/control.yaml
+ros2 run robot_task_manager robot_task_manager_node
 ```
 
 ### 3. 发送 Home 目标
@@ -145,7 +144,7 @@ flowchart TB
 | `unitree_g1_rubber` | 双固定橡胶手 | 29 | 5 |
 | `unitree_g1` | 双灵巧手，每手 7 个关节 | 43 | 7 |
 
-修改默认配置后执行 `colcon build --packages-select robot_config`，再重启预览。快速开始的服务端显式使用固定基座示例文件，修改默认配置不会替换该启动参数。
+服务端和预览程序都读取已安装的 `robot_config.yaml`。修改配置后执行 `colcon build --packages-select robot_config`，再重启相应进程。
 
 ```bash
 # 无显示器时检查装配结果和 MuJoCo 模型维度
