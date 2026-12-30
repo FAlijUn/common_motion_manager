@@ -1,14 +1,19 @@
 #pragma once
 
-#include <robot_motion_hardware/joint_command.hpp>
+#include <robot_common/triple_buffer.hpp>
+#include <robot_motion_hardware/hardware_command.hpp>
+#include <robot_motion_hardware/hardware_state.hpp>
 #include <hardware_interface/system_interface.hpp>
 #include <rclcpp/logger.hpp>
 
+#include <atomic>
 #include <memory>
+#include <optional>
 #include <string>
+#include <thread>
 #include <vector>
 
-namespace robot_motion_mujoco
+namespace robot_mujoco_model
 {
 class MujocoModel;
 }
@@ -36,8 +41,8 @@ public:
   hardware_interface::CallbackReturn on_shutdown(const rclcpp_lifecycle::State& previous_state) override;
   hardware_interface::CallbackReturn on_error(const rclcpp_lifecycle::State& previous_state) override;
 
-  hardware_interface::return_type perform_command_mode_switch(
-      const std::vector<std::string>& start_interfaces, const std::vector<std::string>& stop_interfaces) override;
+  hardware_interface::return_type perform_command_mode_switch(const std::vector<std::string>& start_interfaces,
+                                                              const std::vector<std::string>& stop_interfaces) override;
   hardware_interface::return_type read(const rclcpp::Time& time, const rclcpp::Duration& period) override;
   hardware_interface::return_type write(const rclcpp::Time& time, const rclcpp::Duration& period) override;
 
@@ -49,20 +54,30 @@ private:
     int dof;
     double lower;
     double upper;
-    double position{};
-    double velocity{};
-    double effort{};
-    JointCommand command{};
   };
 
   Joint map_joint(const hardware_interface::ComponentInfo& joint, const urdf::Model& urdf) const;
-  hardware_interface::return_type sample();
-  void clear(Joint& joint);
+  void run(std::stop_token stop_token);
+  bool step();
+  bool publish_state();
+  void receive_state();
+  void publish_command();
+  void clear_commands();
   hardware_interface::CallbackReturn stop();
 
   const rclcpp::Logger logger_;
-  std::unique_ptr<robot_motion_mujoco::MujocoModel> scene_;
+  std::unique_ptr<robot_mujoco_model::MujocoModel> scene_;
   std::vector<Joint> joints_;
-  bool active_{false};
+
+  // Stable storage for the exported ros2_control handles. Only the host accesses it.
+  HardwareState state_;
+  HardwareCommand command_;
+  HardwareCommand submitted_;
+
+  std::optional<robot_common::TripleBuffer<HardwareState>> state_buffer_;
+  std::optional<robot_common::TripleBuffer<HardwareCommand>> command_buffer_;
+  std::uint64_t state_sequence_{};
+  std::atomic<bool> failed_{ false };
+  std::jthread simulation_thread_;
 };
 }  // namespace robot_motion_hardware

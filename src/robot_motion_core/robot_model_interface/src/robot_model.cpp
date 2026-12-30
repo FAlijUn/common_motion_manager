@@ -95,6 +95,15 @@ RobotModelInterface::RobotModelInterface(const robot_config::RobotConfig& config
     throw std::runtime_error("Invalid assembled URDF for " + config.robot_body + " with " + tool);
   }
   description_.robot_name = urdf_->getName();
+  actuated_joint_names_.reserve(urdf_->joints_.size());
+  for(const auto& [name, joint] : urdf_->joints_)
+  {
+    if(!joint->mimic && (joint->type == urdf::Joint::REVOLUTE || joint->type == urdf::Joint::CONTINUOUS ||
+                         joint->type == urdf::Joint::PRISMATIC))
+    {
+      actuated_joint_names_.push_back(name);
+    }
+  }
 }
 
 RobotDescription RobotModelInterface::world_description() const

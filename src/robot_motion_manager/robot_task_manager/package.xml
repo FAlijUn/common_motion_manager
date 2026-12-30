@@ -2,11 +2,16 @@
 <package format="3">
   <name>robot_task_manager</name>
   <version>0.1.0</version>
-  <description>Initialize the configured robot model for motion tasks.</description>
+  <description>Initialize the robot model and optional control resources for motion tasks.</description>
   <maintainer email="zhou.fang@gigaai.cc">zhoufang</maintainer>
   <license>Apache-2.0</license>
   <buildtool_depend>ament_cmake</buildtool_depend>
+  <depend>rclcpp</depend>
+  <depend>rclcpp_action</depend>
+  <depend>robot_task_msg</depend>
   <depend>robot_config</depend>
+  <depend>robot_controller_manager</depend>
+  <depend>robot_meta_task</depend>
   <depend>robot_model_interface</depend>
   <test_depend>ament_cmake_gtest</test_depend>
   <export><build_type>ament_cmake</build_type></export>

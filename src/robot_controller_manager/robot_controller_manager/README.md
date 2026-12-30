@@ -1,0 +1,304 @@
+# RobotControllerManager
+
+`RobotControllerManager` 持有 `hardware_interface::ResourceManager`、控制器插件实例和独立的控制线程。
+宿主在 `rclcpp::init()` 后传入同一份机器人配置和已组装的模型。
+
+## 使用方式
+
+```cpp
+#include <robot_controller_manager/robot_controller_manager.hpp>
+#include <robot_meta_task/task_resources.hpp>
+#include <robot_task_manager/robot_task_manager.hpp>
+
+robot_task_manager::RobotTaskManager tasks;
+robot_controller_manager::RobotControllerManager manager;
+if(!manager.initialize(tasks.config(), tasks.model()) || !manager.start())
+{
+  return 1;
+}
+auto publisher = manager.motion_targets();
+auto reader = manager.robot_state();
+if(!publisher || !reader)
+{
+  return 1;
+}
+robot_meta_task::TaskResources resources;
+resources.connect_robot_state(reader);
+resources.connect_motion_targets(publisher);
+auto targets = publisher->layout();
+// 将 resources 交给单个任务线程，按需读取反馈并填好 targets 中的组目标。
+// 宿主结束任务并等待任务线程退出后停止控制循环。
+manager.stop();
+```
+
+## 任务侧整机反馈
+
+`manager.robot_state()` 在控制循环运行期间提供本次运行的 [RobotStateReader](../../robot_motion_core/robot_common/include/robot_common/robot_state_reader.hpp)。
+宿主在 `start()` 成功后将读取端连接到 `TaskResources`。行为树节点在同一个任务线程中按需读取。
+
+```cpp
+// 连接时已分配存储，任务初始化时解析关节索引。
+const auto waist = resources.joint_index("waist_yaw_joint");
+
+// 需要反馈时读取。此处以 100 ms 为例。
+const auto* state = resources.read_state();
+if(state && !state->is_stale(std::chrono::milliseconds(100)))
+{
+  const auto& joint = state->joints[waist];
+  // 本轮可读取 joint.position、joint.velocity、joint.effort。
+}
+```
+
+模型装配完成时统一筛选可驱动关节，硬件描述和 [RobotStateBuffer](src/robot_state_buffer.hpp) 共用
+`RobotModelInterface::actuated_joint_names()` 的顺序。管理器在初始化时保存名单副本，避免启停依赖外部模型对象的生命周期。
+不同运动后端的内部索引可能不同，按关节名建立映射。
+即使控制器激活名单为空，仍然包含全部硬件关节。启动时为三缓冲的每个槽位分配整机状态存储。
+每次硬件读取成功后，控制线程按索引写入所有关节，再发布快照。硬件读取失败时跳过发布。
+
+- `sequence` 在每次启动后从 1 开始计数。`stamp` 使用单调时钟，记录控制线程生成快照的时刻。
+  驱动可能复用上一帧采样，判断底层传感器是否更新需另看驱动的采样信息。
+- 底层 `try_read()` 只获取最新未读帧。`TaskResources::read_state()` 在没有新有效帧时返回上一次有效快照，首次成功前返回 `nullptr`。
+- 停机时关闭通道并归还状态接口。任务侧缓存会保留原时间戳。重启后需重新连接读取端，清空旧快照并重新解析索引。
+
+## 任务侧运动目标
+
+只预览模型时直接构造 `RobotTaskManager` 即可。需要控制机器人时，宿主在 `start()` 成功后取出本次运行的发布端，
+在任务线程启动前连接到 [TaskResources](../../robot_motion_manager/robot_meta_task/include/robot_meta_task/task_resources.hpp)。
+控制循环退出时关闭发布端并归还引用，旧发布端之后一直返回 `false`。
+重新启动后需要获取新的发布端并重新连接。连接操作和发布操作应串行执行。
+
+`layout()` 给出可写的控制器实例名和组内关节顺序，数值字段初始为零，不代表机器人当前姿态。
+通道只申领已激活的 `robot_controllers/JointCommandController` 的空闲引用。
+若某个组的任一引用已被上层控制器申领，整个组都会从模板中排除。
+
+- 同一任务线程的节点分别调用 `resources.add_motion_target(target)`，每次添加一个组。每组按模板顺序提供全部关节，
+  每个关节填写 `position`、`velocity`、`effort`（前馈力矩）、`kp` 和 `kd`。
+- 宿主在一次 tick 后调用一次 `resources.publish()`，将所有组作为一帧提交。无论发布成功还是被拒绝，都会清空暂存目标。
+  运行中的 Home 取消或失败时，仍需发布节点暂存的清零指令。仅在需要丢弃整帧时调用 `resources.clear_motion_targets()`。
+- 未连接、空帧、未知或重复的组、关节缺失或顺序错误、非有限数值和负增益会返回 `false`，不会覆盖待消费的有效帧。
+- `true` 表示已发布。三缓冲只保留最新待消费帧，连续两次发布不会合并。需要同步的左右腿目标应放在同一帧。
+- 控制线程每周期最多消费一帧。任一所选组等待时间达到其 `command_timeout` 时整帧丢弃。
+  未收到新目标的组沿用控制器自身的超时清零逻辑。持续控制时应在超时前重复发布目标。
+
+## 硬件生命周期
+
+| 调用 | 管理器行为 |
+|---|---|
+| `initialize(config, model)` | [生成硬件描述](../../robot_motion_hardware/src/hardware_description.cpp)，加载硬件和控制器，两者均保持 `UNCONFIGURED` |
+| `start()` | 激活硬件，配置所有已装配的控制器并注册级联引用，按初始名单激活控制器，全部成功后启动控制线程 |
+| `stop()` | 请求退出循环，等待控制线程按实际激活的逆序停用控制器，再停用仍处于 `ACTIVE` 的硬件 |
+| `running()` | 查询控制线程运行标志 |
+
+`MujocoHardware` 在首次配置时重置仿真。停止后再次启动直接激活硬件，保留仿真姿态。
+初始化后尚未启动时调用 `stop()` 不改变硬件状态。重新初始化和析构时会关闭并释放硬件。
+
+配置、激活、引用注册、接口分配或线程创建失败时，`start()` 返回 `false`。
+启动失败、宿主请求停止、ROS 退出、硬件读写失败和控制循环抛出异常都通过 `stop_components()` 清理。
+管理器按 `active_controllers_` 的逆序逐个停用，某个控制器停用失败时继续处理其余控制器和硬件，
+不会重新激活已停用的控制器。
+
+若引用仍被占用或控制器拒绝停用，仍处于 `ACTIVE` 的控制器保留借用并阻止重新启动和重新初始化。
+归还引用或排除拒绝原因后，再次调用 `stop()` 可重试。若硬件停用失败，管理器记录错误并尝试关闭资源。
+
+宿主串行调用 `initialize()`、`start()` 和 `stop()`，其他线程可通过 `running()` 查询状态。
+管理器在默认 ROS 上下文注册关闭前回调。宿主或信号处理线程发起 ROS 关闭时，回调请求停止并等待清理完成，
+让控制器在上下文有效期间完成生命周期切换。若启动期间收到关闭请求，管理器会中止启动并清理已激活的组件。
+硬件和控制器回调应向管理器返回失败，避免直接在负责清理的线程中调用 `rclcpp::shutdown()`，该线程无法等待自己退出。
+
+## 控制器初始化与配置
+
+`initialize_controllers()` 按 `config.robot_body` 定位 [robot_groups.yaml](../../robot_config/config/unitree_g1/robot_groups.yaml)
+和 [joint_command_controller_config.yaml](../../robot_config/config/unitree_g1/joint_command_controller_config.yaml)。
+每组的 `plugin` 指定 pluginlib 注册名，`controller` 指定传给 `init()` 的实例名。不同组可以共用插件，实例名必须唯一。
+
+```yaml
+groups:
+  left_leg:
+    controller: left_leg_controller
+    plugin: robot_controllers/JointCommandController
+    activate_on_start: true
+
+  left_hand:
+    controller: left_hand_controller
+    plugin: robot_controllers/JointCommandController
+    optional: true
+    activate_on_start: true
+```
+
+`optional` 决定整组关节未装配时能否跳过加载。`activate_on_start` 决定加载成功后是否将实例名加入
+`initial_active_controllers_`，两个字段均默认为 `false`。关闭初始激活的控制器仍会加载和配置。
+
+G1 默认选中全部已装配的组。无末端或装配橡胶手时名单有 5 个实例，装配双灵巧手时有 7 个。
+重新初始化时根据当前机型和装配情况重新生成名单。`robot_config.yaml` 无需重复列出控制器名称。
+`start()` 每次都按初始名单激活。空名单允许启动硬件读写循环，所有控制器保持 `INACTIVE`。
+目前的组按组名遍历，尚未按级联依赖自动排序。
+
+旧配置中的 `type: joint` 需替换为 `plugin`。管理器根据 pluginlib 中的注册信息选择普通控制器
+`ControllerInterface` 或级联控制器 `ChainableControllerInterface` 的加载器。插件名未注册或同时匹配两种基类时，
+初始化失败。两类插件目前都按实例名从 `joint_command_controller_config.yaml` 读取关节列表，用于匹配装配后的模型。
+
+管理器按实例名索引 [ControllerInfo](include/robot_controller_manager/controller_info.hpp)，通过
+`ControllerInterfaceBase` 持有两类控制器。生命周期状态直接从 `controller->get_state()` 读取。
+
+| 字段 | 记录内容 |
+|---|---|
+| `name`、`plugin`、`controller` | 实例名、插件注册名和控制器对象 |
+| `command_interfaces`、`state_interfaces` | 成功分配的命令和状态接口名，顺序与借用的句柄一致，归还时清空 |
+| `reference_interfaces` | 注册成功的级联引用接口名，停机后保留，移除注册时清空。普通控制器始终为空 |
+| `target_joints`、`command_timeout` | 任务侧可写的关节顺序和目标超时时间，来自关节控制器配置 |
+
+| G1 末端 | 控制器实例 |
+|---|---|
+| 无末端或橡胶手 | 左右腿、腰部、左右臂，共 5 个 |
+| 双灵巧手 | 加上左右手，共 7 个 |
+
+只有可选组的全部关节都未装配时才跳过该组。组内缺少可驱动关节或插件初始化失败时，
+管理器释放本次加载的控制器和硬件，`initialize()` 返回 `false`，修正后可重新初始化。
+
+`start()` 在硬件激活后调用 `configure_controllers()`。处于 `UNCONFIGURED` 的控制器执行 `configure()`，
+成功后进入 `INACTIVE`。已处于 `INACTIVE` 的控制器会被跳过，重复启停时可复用已有配置。
+若任一控制器状态异常或配置失败，管理器停用硬件并返回 `false`，不启动控制线程。
+重试时只配置仍处于 `UNCONFIGURED` 的控制器。
+
+## 单控制器接口管理
+
+管理器内部通过 `ControllerInfo& info` 操作指定控制器。宿主仍然调用 `start()` 和 `stop()`。
+
+| 内部调用 | 对指定控制器的操作 |
+|---|---|
+| `register_reference_interfaces(info)` | 注册级联引用，跳过普通控制器和已注册的控制器 |
+| `unregister_reference_interfaces(info)` | 移除引用并退出级联模式。若引用仍被占用，保留注册并返回 `false` |
+| `assign_interfaces(info)` | 按声明顺序申领命令和状态接口，已有借用时直接返回成功 |
+| `release_interfaces(info)` | 归还命令和状态接口，保留级联引用 |
+
+批量注册或申领失败时，按相反顺序撤销本次调用新增的注册或借用，保留调用前已有的注册或借用。
+
+### 级联引用接口
+
+控制器全部配置成功后，`register_reference_interfaces()` 跳过普通控制器，将支持级联的控制器切换到级联模式，并把导出的引用接口注册到
+`ResourceManager`。例如，左腿控制器的输入为 `left_leg_controller/left_knee_joint/position`，
+对应的硬件输出为 `left_knee_joint/position`。
+
+只有控制器进入 `ACTIVE` 后，上层才能申领其引用接口。其余控制器的引用已注册且不可申领。
+正常 `stop()` 保留注册，再次 `start()` 时复用。
+重新初始化和析构时，`unregister_reference_interfaces()` 在控制器销毁前移除引用，避免留下指向控制器存储的句柄。
+
+### 硬件接口分配与释放
+
+激活时，`assign_interfaces(info)` 按指定控制器的声明向 `ResourceManager` 申领命令和状态接口。
+`INDIVIDUAL` 保留声明顺序，`ALL` 使用资源管理器返回的全部可用接口，`NONE` 对应空列表。
+命令接口独占，状态接口可共享。两个列表都准备好后，管理器才把接口交给该控制器。
+
+若有接口不存在或命令接口已被占用，当前控制器的临时句柄自动归还。
+控制器停用成功后，`release_interfaces(info)` 归还所持接口，再次激活时重新申领。
+
+## 单控制器生命周期
+
+管理器内部可单独激活和停用一个已配置的控制器。生命周期状态以 `controller->get_state()` 为准。
+管理器在生命周期切换时按实际激活顺序维护 `active_controllers_`。列表保存指向 `controllers_` 中
+`ControllerInfo` 的非拥有指针。控制循环执行期间列表保持不变，所有控制器退出激活状态后才可清空注册表。
+
+| 内部调用 | 执行顺序 |
+|---|---|
+| `activate_controller(info)` | 确认处于 `INACTIVE`，级联控制器需已注册引用。申领或复用接口，调用节点的 `activate()`，进入 `ACTIVE` 后开放引用 |
+| `deactivate_controller(info)` | 确认处于 `ACTIVE`，检查引用占用并暂停申领，调用节点的 `deactivate()`，进入 `INACTIVE` 后归还借用，保留引用注册 |
+
+已处于目标状态时直接返回成功。上层控制器申领了下层引用时，必须先停用上层。
+`ResourceManager` 在同一临界区中检查整组引用并暂停申领，任一引用被占用时整组保持可用。
+停用回调执行期间仍持有命令接口，`JointCommandController` 可在归还前清零输出。
+
+激活被拒绝且仍处于 `INACTIVE` 时，只归还本次新增的借用。停用被拒绝且仍处于 `ACTIVE` 时，
+保留借用并恢复引用的可用性。生命周期错误导致控制器退出已配置状态时，归还接口并注销引用，
+避免下次配置时继续使用旧存储的句柄。
+
+## 批量控制器生命周期
+
+管理器内部用同一份实例名列表执行两种操作。调用方按下层到上层排列依赖，管理器按列表顺序激活，按逆序停用。
+例如，G1 下半身可以单独作为一批。
+
+```cpp
+const std::vector<std::string> lower{ "left_leg_controller", "right_leg_controller", "waist_controller" };
+if(!activate_controllers(lower))
+{
+  return false;
+}
+// 使用完成后，先停用腰部，再停用右腿和左腿。
+return deactivate_controllers(lower);
+```
+
+执行前检查完整名单。名称不存在、重复或控制器尚未配置时，整批返回 `false`，不触发生命周期回调。
+空列表直接返回成功，已处于目标状态的控制器会被跳过。
+
+遇到失败时停止后续操作，按执行的反序尝试恢复本批已成功切换的控制器。
+恢复时使用批次开始前的接口名称和顺序，避免 `ALL` 重新解析时申领其他控制器新开放的引用。
+若某个控制器恢复失败，管理器记录名称和实际状态，继续尝试恢复其他控制器。原批次仍返回 `false`。
+回滚只恢复生命周期和接口借用，无法撤销控制器回调已清零的输出或重置的轨迹。
+
+批量方法会分配内存并调用生命周期回调。`start()` 在创建控制线程前执行批量激活。
+停机时单独处理各控制器，避免触发批量停用失败时的恢复逻辑。
+
+## 控制循环
+
+控制线程由 `rclcpp::WallRate` 调度。每轮开始时用 `RCL_STEADY_TIME` 采样一次，同一轮的
+`read(time, period)`、`update(time, period)` 和 `write(time, period)` 共用这组时间。
+每次启动的首轮使用配置周期，之后使用本轮与上轮开始时刻的实际间隔。系统时间调整和 ROS 仿真时间跳变不会改变该间隔。
+
+1. `read()` 调用 `ResourceManager::read()` 获取硬件反馈，成功后通过 `RobotStateBuffer` 发布整机状态。
+2. `update()` 先将新目标写入已申领的级联引用，再按激活顺序的逆序，串行调用每个已激活控制器的 `update(time, period)`。
+3. 所有更新成功后，`write()` 调用 `ResourceManager::write()` 统一提交命令。激活名单为空时仍执行硬件读写。
+
+级联控制器按下层到上层激活，更新时先执行上层，再由下层读取本周期的引用值并写入关节命令。
+调度时直接遍历指针列表，无需按名称查找控制器或重新查询生命周期状态。当前所有激活的控制器共用管理器频率。
+
+若控制器返回错误或抛出异常，管理器通过 `RCLCPP_ERROR` 记录实例名，跳过其余控制器和本轮 `write()`，
+退出循环并执行 `stop_components()`。本轮已修改的命令不会提交给硬件。
+
+### 硬件异常处理
+
+当 `HardwareReadWriteStatus::ok` 为 `false` 时，`handle_hardware_error()` 通过 `RCLCPP_ERROR` 记录
+读写阶段和失败硬件名称。当前唯一的异常处理动作为 `HardwareErrorAction::kStop`。
+读取失败时跳过本轮更新和写入，写入失败时不重试，两种情况均立即退出控制循环。
+
+控制循环直接抛出的 C++ 异常仍由线程入口捕获并停止运行。
+当前状态只有 `ok` 和 `failed_hardware_names`，将来按超时、断连等原因选择动作时，还需要驱动和资源管理器提供故障原因。
+
+返回错误的组件可能已由 ros2_control 调用 `on_error()` 并转入 `UNCONFIGURED` 或 `FINALIZED`。
+退出时只停用仍处于 `ACTIVE` 的组件，避免把故障组件重新配置为 `INACTIVE`。
+
+## 控制线程配置
+
+宿主通过 [robot_config.yaml](../../robot_config/config/robot_config.yaml) 选择插件和线程配置。
+尚未加载控制器时，`MujocoHardware` 在独立线程中以零初始指令推进仿真。
+控制线程持续读取反馈并提交当前命令，重力和接触仍会影响机器人姿态。
+
+```yaml
+hardware:
+  plugin: robot_motion_hardware/MujocoHardware
+
+controller_manager:
+  update_rate: 500.0
+  thread_priority: 0
+```
+
+- `update_rate` 为目标频率，默认 500 Hz，每周期 2 ms。实际周期受操作系统调度和每轮执行耗时影响。
+- `thread_priority` 默认 0，使用普通调度 `SCHED_OTHER`。1～99 使用 Linux 实时调度 `SCHED_FIFO`，
+  数值越大优先级越高。设置只作用于控制线程。
+
+`start()` 在线程创建成功后返回 `true`，不等待调度结果。控制线程参考
+[ros2_control Humble](https://github.com/ros-controls/ros2_control/blob/humble/controller_manager/src/ros2_control_node.cpp#L85-L99)
+的处理方式，设置成功时打印 `INFO`，失败时打印 `WARN` 并沿用继承的调度策略继续运行。
+普通宿主线程通常使用 `SCHED_OTHER`。需要实时调度时，请通过启动日志确认 `SCHED_FIFO` 已生效。
+
+`stop()` 等待线程退出，可能需要等当前周期休眠结束。析构时自动调用 `stop()`。
+
+## 编译和验证
+
+在 `control-framework-dev:humble-cu132` 容器中运行。
+
+```bash
+cd /workspace
+source /opt/ros/humble/setup.bash
+colcon build --packages-up-to robot_controller_manager --cmake-args -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=ON
+source install/setup.bash
+colcon test --packages-select robot_config robot_motion_hardware robot_controller_manager --return-code-on-test-failure --ctest-args --output-on-failure
+```

@@ -1,0 +1,23 @@
+<?xml version="1.0"?>
+<package format="3">
+  <name>robot_controller_manager</name>
+  <version>0.1.0</version>
+  <description>Hardware resource management and in-process robot control loop.</description>
+  <maintainer email="zhou.fang@gigaai.cc">zhoufang</maintainer>
+  <license>Apache-2.0</license>
+  <buildtool_depend>ament_cmake</buildtool_depend>
+  <depend>controller_interface</depend>
+  <depend>hardware_interface</depend>
+  <depend>lifecycle_msgs</depend>
+  <depend>pluginlib</depend>
+  <depend>rclcpp</depend>
+  <depend>realtime_tools</depend>
+  <depend>robot_common</depend>
+  <depend>robot_config</depend>
+  <depend>robot_model_interface</depend>
+  <depend>robot_motion_hardware</depend>
+  <exec_depend>robot_controllers</exec_depend>
+  <test_depend>ament_cmake_gtest</test_depend>
+  <test_depend>robot_meta_task</test_depend>
+  <export><build_type>ament_cmake</build_type></export>
+</package>

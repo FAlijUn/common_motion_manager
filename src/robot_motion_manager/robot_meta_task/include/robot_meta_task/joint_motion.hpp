@@ -1,7 +1,9 @@
 #pragma once
 
-#include <hardware_interface/resource_manager.hpp>
+#include <robot_meta_task/task_resources.hpp>
 
+#include <chrono>
+#include <cstddef>
 #include <span>
 #include <string>
 #include <vector>
@@ -24,30 +26,26 @@ struct JointGroupTarget
   std::vector<JointTarget> joints;
 };
 
-// One instance owns the references and feedback of one complete controller group.
+// One task-owned group. The connected resources must outlive the motion.
 class JointMotion
 {
 public:
-  JointMotion(hardware_interface::ResourceManager& hardware, const JointGroupTarget& group);
+  JointMotion(TaskResources& resources, const JointGroupTarget& group,
+              std::chrono::steady_clock::duration state_timeout = std::chrono::milliseconds(100));
   void capture_positions(std::span<JointTarget> targets) const;
   void command(std::span<const JointTarget> targets);
   void clear();
   bool settled(std::span<const JointTarget> targets, double position_tolerance, double velocity_tolerance) const;
 
 private:
+  void check_connection() const;
   void check_targets(std::span<const JointTarget> targets) const;
+  const robot_common::RobotState* feedback() const;
 
-  struct Joint
-  {
-    std::string name;
-    hardware_interface::LoanedStateInterface position;
-    hardware_interface::LoanedStateInterface velocity;
-    hardware_interface::LoanedCommandInterface q;
-    hardware_interface::LoanedCommandInterface dq;
-    hardware_interface::LoanedCommandInterface effort;
-    hardware_interface::LoanedCommandInterface kp;
-    hardware_interface::LoanedCommandInterface kd;
-  };
-  std::vector<Joint> joints_;
+  TaskResources& resources_;
+  std::size_t connection_version_;
+  std::chrono::steady_clock::duration state_timeout_;
+  robot_common::MotionTarget target_;
+  std::vector<std::size_t> state_indices_;
 };
 }  // namespace robot_meta_task

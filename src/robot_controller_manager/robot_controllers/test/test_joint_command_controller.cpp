@@ -3,11 +3,13 @@
 #include <hardware_interface/resource_manager.hpp>
 #include <lifecycle_msgs/msg/state.hpp>
 #include <pluginlib/class_loader.hpp>
-#include <robot_mujoco_hardware/mujoco_description.hpp>
+#include <robot_motion_hardware/hardware_description.hpp>
 
 #include <array>
 #include <chrono>
+#include <cmath>
 #include <limits>
+#include <thread>
 #include <unordered_set>
 
 namespace
@@ -18,10 +20,10 @@ namespace ci = controller_interface;
 using Controller = ci::ChainableControllerInterface;
 using State = lifecycle_msgs::msg::State;
 using robot_model_interface::RobotModelFactory;
-using robot_motion_hardware::mujoco_hardware_description;
 
 const rclcpp::Duration period(2ms);
 const rclcpp::Time start(0, 0, RCL_ROS_TIME);
+const robot_config::HardwareConfig mujoco_config{"robot_motion_hardware/MujocoHardware"};
 
 class JointCommandController : public testing::Test
 {
@@ -76,7 +78,7 @@ TEST_F(JointCommandController, G1GroupsPartitionHardwareWithAndWithoutHands)
   {
     const auto robot =
         RobotModelFactory::create({ "curobo", "unitree_g1", tool, robot_model_interface::BaseType::kFloating });
-    hw::ResourceManager hardware(mujoco_hardware_description(*robot), true, true);
+    hw::ResourceManager hardware(robot_motion_hardware::generate_hardware_description(*robot, mujoco_config), true, true);
     std::unordered_set<std::string> claimed;
     std::vector<std::shared_ptr<Controller>> groups;
     for(const std::string group :
@@ -109,7 +111,7 @@ TEST_F(JointCommandController, G1GroupsPartitionHardwareWithAndWithoutHands)
 TEST_F(JointCommandController, ChainedFrameDrivesHardwareOnceAndExpires)
 {
   const auto robot = RobotModelFactory::create({ "curobo", "unitree_g1" });
-  hw::ResourceManager hardware(mujoco_hardware_description(*robot), true, true);
+  hw::ResourceManager hardware(robot_motion_hardware::generate_hardware_description(*robot, mujoco_config), true, true);
   auto controller = create("left_arm_controller");
   ASSERT_EQ(controller->configure().id(), State::PRIMARY_STATE_INACTIVE);
   auto refs = controller->export_reference_interfaces();
@@ -123,7 +125,8 @@ TEST_F(JointCommandController, ChainedFrameDrivesHardwareOnceAndExpires)
     inputs.push_back(hardware.claim_command_interface("left_arm_controller/" + key));
   }
   const auto frame = [&] {
-    const std::array values{ 0.2, -0.5, 1.0, 10.0, 0.1 };
+    // Pure feedforward isolates the controller ramp from asynchronous joint motion.
+    const std::array values{ 0.2, -0.5, 1.0, 0.0, 0.0 };
     for(std::size_t i = 0; i < inputs.size(); ++i)
     {
       const bool elbow = inputs[i].get_interface_name().starts_with("left_elbow_joint/");
@@ -131,16 +134,22 @@ TEST_F(JointCommandController, ChainedFrameDrivesHardwareOnceAndExpires)
     }
   };
   auto effort = hardware.claim_state_interface("left_elbow_joint/effort");
-  auto q = hardware.claim_state_interface("left_elbow_joint/position");
-  auto dq = hardware.claim_state_interface("left_elbow_joint/velocity");
   rclcpp::Time time = start;
+  auto expect_effort = [&](double expected) {
+    const auto deadline = std::chrono::steady_clock::now() + 1s;
+    do
+    {
+      ASSERT_TRUE(hardware.read(time, period).ok);
+      if(std::abs(effort.get_value() - expected) < 1e-10) return;
+      std::this_thread::sleep_for(500us);
+    } while(std::chrono::steady_clock::now() < deadline);
+    FAIL() << "Expected " << expected << ", received " << effort.get_value();
+  };
   auto tick = [&](double scale) {
-    const double expected = scale * (1.0 + 10.0 * (0.2 - q.get_value()) + 0.1 * (-0.5 - dq.get_value()));
     ASSERT_EQ(controller->update(time, period), ci::return_type::OK);
     ASSERT_TRUE(hardware.write(time, period).ok);
     time += period;
-    ASSERT_TRUE(hardware.read(time, period).ok);
-    EXPECT_NEAR(effort.get_value(), expected, 1e-10);
+    expect_effort(scale);
   };
   ASSERT_TRUE(hardware.read(start, period).ok);
   tick(0.0);
@@ -169,8 +178,7 @@ TEST_F(JointCommandController, ChainedFrameDrivesHardwareOnceAndExpires)
   inputs.front().set_value(0.3);  // Partial batch must never retain the previous gains.
   EXPECT_EQ(controller->update(time, period), ci::return_type::ERROR);
   ASSERT_TRUE(hardware.write(time, period).ok);
-  ASSERT_TRUE(hardware.read(time, period).ok);
-  EXPECT_DOUBLE_EQ(effort.get_value(), 0.0);
+  expect_effort(0.0);
   frame();
   inputs.back().set_value(-1.0);
   EXPECT_EQ(controller->update(time, period), ci::return_type::ERROR);
@@ -190,7 +198,7 @@ TEST_F(JointCommandController, ChainedFrameDrivesHardwareOnceAndExpires)
 TEST_F(JointCommandController, RequiresChainedModeBeforeActivation)
 {
   const auto robot = RobotModelFactory::create({ "curobo", "unitree_g1" });
-  hw::ResourceManager hardware(mujoco_hardware_description(*robot), true, true);
+  hw::ResourceManager hardware(robot_motion_hardware::generate_hardware_description(*robot, mujoco_config), true, true);
   auto controller = create("left_arm_controller");
   ASSERT_EQ(controller->configure().id(), State::PRIMARY_STATE_INACTIVE);
   assign_commands(*controller, hardware);

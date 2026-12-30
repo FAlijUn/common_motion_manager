@@ -2,7 +2,7 @@
 
 `robot_motion_hardware/MujocoHardware` 是 ros2_control 的 `hardware_interface::SystemInterface` 插件。
 每个实例在宿主进程内持有一套 MuJoCo 模型和仿真数据。插件由 `ResourceManager` 动态加载，
-不启动单独的物理线程，也不依赖图形窗口。
+激活时启动独立的物理仿真线程，无需图形窗口。
 
 ## 编译
 
@@ -16,22 +16,64 @@ source install/setup.bash
 ```
 
 插件声明位于 `robot_mujoco_hardware/mujoco_hardware.hpp`，由控制循环宿主加载。
-`robot_motion_mujoco` 的 Studio 预览使用独立的仿真实例。
+插件直接使用 [`robot_mujoco_model`](../robot_motion_core/robot_mujoco_model)。
+硬件和 Studio 预览各自持有独立的仿真实例，构建硬件无需构建预览包或任务管理器。
 
-## 在控制循环中加载
+## 通用硬件数据帧
+
+MuJoCo 和 CAN 驱动可以通过 C++17 头文件目标 `robot_motion_hardware::hardware_frames` 共享以下类型。
+
+| 类型 | 每个关节的数据 |
+| --- | --- |
+| [HardwareState](include/robot_motion_hardware/hardware_state.hpp) | `JointState` 包含位置、速度和反馈力矩 |
+| [HardwareCommand](include/robot_motion_hardware/hardware_command.hpp) | 复用 `JointCommand`，包含目标位置、目标速度、前馈力矩、kp 和 kd |
+
+两种帧的 `joints[i]` 均对应 `HardwareInfo::joints[i]`。驱动在初始化时建立关节索引与 MuJoCo 地址或 CAN 电机 ID 的映射。
+使用 [TripleBuffer](../robot_motion_core/robot_common/README.md) 时，可按实际关节数一次分配每个槽位的存储。
+
+```cpp
+#include <robot_common/triple_buffer.hpp>
+#include <robot_motion_hardware/hardware_command.hpp>
+#include <robot_motion_hardware/hardware_state.hpp>
+
+// 初始化时从 HardwareInfo 获取关节数
+const auto count = info.joints.size();
+robot_common::TripleBuffer feedback{ robot_motion_hardware::HardwareState(count) };
+robot_common::TripleBuffer commands{ robot_motion_hardware::HardwareCommand(count) };
+```
+
+每次发布前，生产者按索引写完整帧，保持 `joints` 长度不变。CAN 驱动先在接收线程中收齐本帧数据。
+反馈和指令各自维护递增的 `sequence`，初值为零。生产者在槽位外维护计数器，避免轮换槽位时重复编号。
+`stamp` 使用主机的 `std::chrono::steady_clock`，分别记录反馈采样或接收时刻、指令生成时刻，供本机判断数据时效。
+
+## 配置硬件插件
+
+在 [robot_config.yaml](../robot_config/config/robot_config.yaml) 中填写 pluginlib 注册名。
+只做模型预览时可以省略整个 `hardware` 节点。
+
+```yaml
+hardware:
+  plugin: robot_motion_hardware/MujocoHardware
+```
+
+硬件描述生成函数自动从模型描述中读取 `source_path`，供插件解析模型资源路径。
+组件名取插件名最后的类名，例如 `MujocoHardware`，用于硬件生命周期操作。
+
+## 生成描述并加载
 
 ```cpp
 #include <hardware_interface/resource_manager.hpp>
-#include <robot_mujoco_hardware/mujoco_description.hpp>
+#include <robot_motion_hardware/hardware_description.hpp>
 #include <robot_task_manager/robot_task_manager.hpp>
 
 const robot_task_manager::RobotTaskManager manager;
-const auto xml = robot_motion_hardware::mujoco_hardware_description(manager.model());
+const auto xml = robot_motion_hardware::generate_hardware_description(manager.model(), manager.config().hardware);
 hardware_interface::ResourceManager hardware(xml, true, true);
 ```
 
-`mujoco_hardware_description()` 在 `world_description()` 的副本中添加硬件声明，
-复用已组装的本体、末端和基座，不改写 URDF 文件。插件从 `HardwareInfo::original_xml`
+`generate_hardware_description()` 在 `world_description()` 的副本中添加硬件声明，
+复用已组装的本体、末端和基座，不改写 URDF 文件。由 `ResourceManager` 加载配置的插件。
+当前生成单个 `system`，插件需支持下表的关节接口。MuJoCo 插件从 `HardwareInfo::original_xml`
 加载同一模型，按名称查找各关节的 `jnt_qposadr` 和 `jnt_dofadr`。
 浮动关节、固定关节和从动关节不导出命令。
 
@@ -46,7 +88,7 @@ hardware_interface::ResourceManager hardware(xml, true, true);
 | 命令 `<joint>/kp` | 刚度，N·m/rad，非负 |
 | 命令 `<joint>/kd` | 阻尼，N·m·s/rad，非负 |
 
-五个命令初始均为零。硬件在 `write()` 内使用 MuJoCo 当前的 `qpos`、`qvel` 计算一次力矩。
+五个命令初始均为零。仿真线程每个物理步都使用 MuJoCo 当前的 `qpos`、`qvel` 计算力矩。
 
 ```cpp
 torque = effort + kp * (position - q) + kd * (velocity - dq);
@@ -57,21 +99,35 @@ torque = effort + kp * (position - q) + kd * (velocity - dq);
 手写的 `<ros2_control>` 需为每个关节声明全部五个命令接口。
 [JointCommandController](../robot_controller_manager/robot_controllers/README.md) 统一处理上游指令、超时和渐入。
 
-每周期由宿主依次调用 `read()`、控制器 `update()`、`write()`。重复读取不会推进仿真。
-激活后每次成功写入都会将整组力矩按关节限幅后写入 `qfrc_applied`，再执行一次
-`mj_step()`。当前模型的固定步长为 2 ms，实时运行时应以 500 Hz 调度。
-传入的墙钟周期不会改变物理步长。宿主可在两个周期之间暂停。
+## 独立仿真线程
 
-命令在两次更新之间保持有效。控制器停止时应通过 `perform_command_mode_switch` 通知硬件
-停止对应接口。任一字段停止时，硬件清空该关节的全部五个命令和已施加力矩。
-停用硬件会清空所有关节命令并冻结状态，重新激活后从原状态继续。
-重新配置会重置仿真。出现非有限值、负增益或力矩计算溢出时整批拒绝并返回错误，宿主应停止控制循环。
+宿主按控制周期串行调用 `read()`、控制器 `update()`、`write()`。仿真线程按
+`model.opt.timestep` 用 `rclcpp::WallRate` 调度，当前步长 2 ms，目标频率 500 Hz。
+两个线程通过两个单生产者、单消费者三缓冲交换数据。运行期间只有仿真线程访问 `mjData`。
+
+| 操作 | 行为 |
+| --- | --- |
+| `read()` | 将最新完整反馈复制到地址固定的状态接口。没有新帧时沿用上次反馈 |
+| `write()` | 校验并发布整组指令。返回成功表示已提交，紧接着的读取可能仍是上一帧 |
+| 仿真周期 | 获取最新指令，计算并限幅力矩，写入 `qfrc_applied`，执行 `mj_step()`，发布反馈 |
+
+未消费的中间帧可能被覆盖。**宿主暂停写入时仿真仍会推进，插件会继续执行最后一帧指令。**
+硬件层没有独立的指令超时机制。若上层控制线程停止运行，控制器的超时检查也会停止。
+停止某个关节的任一命令接口时，`perform_command_mode_switch()` 立即清空该关节的五个命令并发布更新，
+保留其他关节已提交的指令。力矩变化在仿真线程处理该帧后可见。
+
+宿主应串行执行生命周期切换与读写。配置时重置模型并提供初始反馈，激活时先发布全零指令再启动线程。
+停用时等待线程退出，保留最后的位置和速度，清零命令与力矩。再次激活从保留的状态继续。
+关闭、错误处理和析构都会回收线程。
+
+非有限指令或负增益会使 `write()` 拒绝整帧并返回错误。力矩溢出、非有限反馈或仿真不稳定会使
+仿真线程记录错误并退出，宿主在后续 `read()` 或 `write()` 收到错误后应停止控制循环。
 
 ## 测试
 
 ```bash
-colcon build --packages-select robot_motion_mujoco robot_motion_hardware --cmake-args -DBUILD_TESTING=ON
+colcon build --packages-up-to robot_motion_hardware --cmake-args -DBUILD_TESTING=ON
 source install/setup.bash
-colcon test --packages-select robot_motion_mujoco robot_motion_hardware --return-code-on-test-failure
+colcon test --packages-select robot_mujoco_model robot_motion_hardware --return-code-on-test-failure
 colcon test-result --test-result-base build/robot_motion_hardware --verbose
 ```

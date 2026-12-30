@@ -1,4 +1,4 @@
-#include <robot_motion_mujoco/mujoco_model.hpp>
+#include <robot_mujoco_model/mujoco_model.hpp>
 #include <rclcpp/rclcpp.hpp>
 #include <robot_task_manager/robot_task_manager.hpp>
 
@@ -17,7 +17,7 @@ int main(int argc, char** argv)
     }
     const robot_task_manager::RobotTaskManager manager;
     const auto& robot = manager.model();
-    const robot_motion_mujoco::MujocoModel scene(robot.world_description());
+    const robot_mujoco_model::MujocoModel scene(robot.world_description());
     const auto& model = scene.model();
     if(model.nv != static_cast<mjtSize>(robot.total_dof()))
     {

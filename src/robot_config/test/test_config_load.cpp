@@ -41,6 +41,78 @@ TEST_F(ConfigFile, ReadsExplicitSelection)
   EXPECT_EQ(config.robot_body, "unitree_g1");
   EXPECT_EQ(config.end_effector, "unitree_g1");
   EXPECT_EQ(config.base_type, robot_config::BaseType::kFloating);
+  EXPECT_TRUE(config.hardware.plugin.empty());
+}
+
+TEST_F(ConfigFile, ReadsHardwarePlugin)
+{
+  const std::string robot = "robot: {motion_backend: moveit, robot_body: unitree_g1}\n";
+  write(robot + "hardware: {plugin: robot_motion_hardware/MujocoHardware}");
+  const auto mujoco = robot_config::ConfigLoad::load_robot_config(path).hardware;
+  EXPECT_EQ(mujoco.plugin, "robot_motion_hardware/MujocoHardware");
+}
+
+TEST_F(ConfigFile, RejectsMalformedHardwareYaml)
+{
+  for(const std::string entry : {"null", "[]", "{}", "{plugin: ' '}", "{plugin: [test]}"})
+  {
+    write("robot: {motion_backend: moveit, robot_body: unitree_g1}\nhardware: " + entry);
+    EXPECT_THROW(robot_config::ConfigLoad::load_robot_config(path), std::invalid_argument) << entry;
+  }
+}
+
+TEST_F(ConfigFile, ReadsControllerManagerSettingsAndDefaults)
+{
+  const std::string robot = "robot: {motion_backend: moveit, robot_body: unitree_g1}\n";
+  write(robot);
+  auto settings = robot_config::ConfigLoad::load_robot_config(path).controller_manager;
+  EXPECT_DOUBLE_EQ(settings.update_rate, 500.0);
+  EXPECT_EQ(settings.thread_priority, 0);
+
+  write(robot + "controller_manager: {update_rate: 250.5, thread_priority: 50}");
+  settings = robot_config::ConfigLoad::load_robot_config(path).controller_manager;
+  EXPECT_DOUBLE_EQ(settings.update_rate, 250.5);
+  EXPECT_EQ(settings.thread_priority, 50);
+
+  write(robot + "controller_manager: {thread_priority: 99}");
+  settings = robot_config::ConfigLoad::load_robot_config(path).controller_manager;
+  EXPECT_DOUBLE_EQ(settings.update_rate, 500.0);
+  EXPECT_EQ(settings.thread_priority, 99);
+}
+
+TEST_F(ConfigFile, RejectsMalformedControllerManagerYaml)
+{
+  for(const std::string entry : {"[]", "null", "{update_rate: abc}", "{thread_priority: 1.5}", "{thread_priority: null}"})
+  {
+    write("robot: {motion_backend: moveit, robot_body: unitree_g1}\ncontroller_manager: " + entry);
+    EXPECT_THROW(robot_config::ConfigLoad::load_robot_config(path), std::invalid_argument) << entry;
+  }
+}
+
+TEST_F(ConfigFile, ReadsTaskManagerSettingsAndDefaults)
+{
+  const std::string robot = "robot: {motion_backend: moveit, robot_body: unitree_g1}\n";
+  write(robot);
+  EXPECT_DOUBLE_EQ(robot_config::ConfigLoad::load_robot_config(path).task_manager.update_rate, 100.0);
+
+  write(robot + "task_manager: {}");
+  EXPECT_DOUBLE_EQ(robot_config::ConfigLoad::load_robot_config(path).task_manager.update_rate, 100.0);
+
+  write(robot + "controller_manager: {update_rate: 250.5, thread_priority: 50}\ntask_manager: {update_rate: 80.5}");
+  const auto config = robot_config::ConfigLoad::load_robot_config(path);
+  EXPECT_DOUBLE_EQ(config.task_manager.update_rate, 80.5);
+  EXPECT_DOUBLE_EQ(config.controller_manager.update_rate, 250.5);
+  EXPECT_EQ(config.controller_manager.thread_priority, 50);
+}
+
+TEST_F(ConfigFile, RejectsMalformedTaskManagerYaml)
+{
+  for(const std::string entry : {"[]", "null", "{update_rate: abc}", "{update_rate: null}", "{update_rate: 0}",
+                                 "{update_rate: -1}", "{update_rate: .nan}", "{update_rate: .inf}"})
+  {
+    write("robot: {motion_backend: moveit, robot_body: unitree_g1}\ntask_manager: " + entry);
+    EXPECT_THROW(robot_config::ConfigLoad::load_robot_config(path), std::invalid_argument) << entry;
+  }
 }
 
 TEST_F(ConfigFile, ReadsBaseType)
@@ -88,18 +160,58 @@ TEST(ConfigLoad, LoadsG1GroupMappings)
   const auto config = robot_config::ConfigLoad::load_robot_groups();
   EXPECT_EQ(config.groups.size(), 7u);
   EXPECT_EQ(config.groups.at("left_arm").controller, "left_arm_controller");
+  EXPECT_EQ(config.groups.at("left_arm").plugin, "robot_controllers/JointCommandController");
   EXPECT_FALSE(config.groups.at("waist").optional);
   EXPECT_TRUE(config.groups.at("right_hand").optional);
+  for(const auto& [name, group] : config.groups)
+  {
+    EXPECT_TRUE(group.activate_on_start) << name;
+  }
   EXPECT_THROW(robot_config::ConfigLoad::body_config_directory("../unitree_g1"), std::invalid_argument);
+}
+
+TEST_F(ConfigFile, SelectsStartupIndependentlyOfOptionalAssembly)
+{
+  write(R"(groups:
+  arm: {controller: arm_controller, plugin: example/Arm, activate_on_start: false}
+  hand: {controller: hand_controller, plugin: example/Hand, optional: true}
+  leg: {controller: leg_controller, plugin: example/Leg, activate_on_start: true}
+)");
+  const auto config = robot_config::ConfigLoad::load_robot_groups(path);
+  EXPECT_FALSE(config.groups.at("arm").activate_on_start);
+  EXPECT_TRUE(config.groups.at("hand").optional);
+  EXPECT_FALSE(config.groups.at("hand").activate_on_start);
+  EXPECT_FALSE(config.groups.at("leg").optional);
+  EXPECT_TRUE(config.groups.at("leg").activate_on_start);
+}
+
+TEST_F(ConfigFile, ReadsPluginAndInstanceNameIndependently)
+{
+  write(R"(groups:
+  left: {controller: left_controller, plugin: example/Arm}
+  right: {controller: right_controller, plugin: example/Arm}
+  waist: {controller: waist_controller, plugin: example/Waist}
+)");
+  const auto config = robot_config::ConfigLoad::load_robot_groups(path);
+  EXPECT_EQ(config.groups.at("left").controller, "left_controller");
+  EXPECT_EQ(config.groups.at("right").controller, "right_controller");
+  EXPECT_EQ(config.groups.at("left").plugin, "example/Arm");
+  EXPECT_EQ(config.groups.at("right").plugin, "example/Arm");
+  EXPECT_EQ(config.groups.at("waist").plugin, "example/Waist");
 }
 
 TEST_F(ConfigFile, RejectsInvalidGroupMappings)
 {
   for(const std::string yaml : {
-          "groups: {}", "groups: {arm: {type: joint}}", "groups: {arm: {type: other, controller: c}}",
-          "groups: {arm: {type: joint, controller: c, optional: bad}}",
-          "groups: {left: {type: joint, controller: c}, right: {type: joint, controller: c}}",
-          "groups: {arm: {type: joint, controller: a}, arm: {type: joint, controller: b}}"})
+          "groups: {}", "groups: {arm: {plugin: example/Arm}}", "groups: {arm: {controller: c}}",
+          "groups: {arm: {controller: c, plugin: null}}", "groups: {arm: {controller: c, plugin: ''}}",
+          "groups: {arm: {controller: c, plugin: ' '}}", "groups: {arm: {controller: c, plugin: [example/Arm]}}",
+          "groups: {arm: {controller: c, plugin: example/Arm, optional: bad}}",
+          "groups: {arm: {controller: c, plugin: example/Arm, activate_on_start: bad}}",
+          "groups: {arm: {controller: c, plugin: example/Arm, activate_on_start: null}}",
+          "groups: {arm: {controller: c, plugin: example/Arm, activate_on_start: [true]}}",
+          "groups: {left: {controller: c, plugin: example/Arm}, right: {controller: c, plugin: example/Arm}}",
+          "groups: {arm: {controller: a, plugin: example/Arm}, arm: {controller: b, plugin: example/Arm}}"})
   {
     write(yaml);
     EXPECT_THROW(robot_config::ConfigLoad::load_robot_groups(path), std::invalid_argument) << yaml;

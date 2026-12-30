@@ -1,0 +1,8 @@
+robot:
+  motion_backend: curobo
+  robot_body: unitree_g1
+  base_type: fixed
+  end_effector: none
+
+hardware:
+  plugin: robot_motion_hardware/MujocoHardware

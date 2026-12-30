@@ -1,10 +1,12 @@
 #include <robot_mujoco_hardware/mujoco_hardware.hpp>
-#include <robot_mujoco_hardware/hardware_error.hpp>
+#include <robot_motion_hardware/hardware_error.hpp>
 
 #include <hardware_interface/types/hardware_interface_type_values.hpp>
 #include <pluginlib/class_list_macros.hpp>
 #include <rclcpp/logging.hpp>
-#include <robot_motion_mujoco/mujoco_model.hpp>
+#include <rclcpp/rate.hpp>
+#include <rclcpp/utilities.hpp>
+#include <robot_mujoco_model/mujoco_model.hpp>
 
 #include <algorithm>
 #include <charconv>
@@ -14,15 +16,14 @@
 
 namespace robot_motion_hardware
 {
-namespace hw = hardware_interface;
-using hw::CallbackReturn;
-using hw::return_type;
-
 namespace
 {
 double bound(const std::string& text, double fallback)
 {
-  if(text.empty()) return fallback;
+  if(text.empty())
+  {
+    return fallback;
+  }
   double value{};
   const auto end = text.data() + text.size();
   const auto result = std::from_chars(text.data(), end, value);
@@ -38,28 +39,40 @@ MujocoHardware::MujocoHardware() : logger_(rclcpp::get_logger("MujocoHardware"))
 {
 }
 
-MujocoHardware::~MujocoHardware() = default;
+MujocoHardware::~MujocoHardware()
+{
+  stop();
+}
 
-MujocoHardware::Joint MujocoHardware::map_joint(const hw::ComponentInfo& joint, const urdf::Model& urdf) const
+MujocoHardware::Joint MujocoHardware::map_joint(const hardware_interface::ComponentInfo& joint,
+                                                const urdf::Model& urdf) const
 {
   const auto& model = scene_->model();
   std::unordered_set<std::string> states;
-  for(const auto& state : joint.state_interfaces) states.insert(state.name);
+  for(const auto& state : joint.state_interfaces)
+  {
+    states.insert(state.name);
+  }
   std::unordered_set<std::string> commands;
-  for(const auto& command : joint.command_interfaces) commands.insert(command.name);
+  for(const auto& command : joint.command_interfaces)
+  {
+    commands.insert(command.name);
+  }
   if(joint.command_interfaces.size() != kCommandFields.size() ||
      !std::all_of(kCommandFields.begin(), kCommandFields.end(),
                   [&](const auto& field) { return commands.contains(field.name); }) ||
-     joint.state_interfaces.size() != states.size() || !states.contains(hw::HW_IF_POSITION) ||
-     !states.contains(hw::HW_IF_VELOCITY) || states.size() != (states.contains(hw::HW_IF_EFFORT) ? 3u : 2u))
+     joint.state_interfaces.size() != states.size() || !states.contains(hardware_interface::HW_IF_POSITION) ||
+     !states.contains(hardware_interface::HW_IF_VELOCITY) ||
+     states.size() != (states.contains(hardware_interface::HW_IF_EFFORT) ? 3u : 2u))
   {
-    throw_config_error("Expected position/velocity/effort/kp/kd commands and position/velocity states with optional effort: " + joint.name);
+    throw_config_error(
+        "Expected position/velocity/effort/kp/kd commands and position/velocity states with optional effort: " +
+        joint.name);
   }
 
   const auto source = urdf.getJoint(joint.name);
   const int id = mj_name2id(&model, mjOBJ_JOINT, joint.name.c_str());
-  if(!source || source->mimic || id < 0 ||
-     (model.jnt_type[id] != mjJNT_HINGE && model.jnt_type[id] != mjJNT_SLIDE))
+  if(!source || source->mimic || id < 0 || (model.jnt_type[id] != mjJNT_HINGE && model.jnt_type[id] != mjJNT_SLIDE))
   {
     throw_config_error("Expected an independent scalar MuJoCo joint: " + joint.name);
   }
@@ -69,7 +82,7 @@ MujocoHardware::Joint MujocoHardware::map_joint(const hw::ComponentInfo& joint, 
   }
   const double limit = source->limits->effort;
   const auto& command = *std::find_if(joint.command_interfaces.begin(), joint.command_interfaces.end(),
-                                     [](const auto& item) { return item.name == hw::HW_IF_EFFORT; });
+                                      [](const auto& item) { return item.name == hardware_interface::HW_IF_EFFORT; });
   const double lower = std::max(-limit, bound(command.min, -limit));
   const double upper = std::min(limit, bound(command.max, limit));
   if(lower > 0 || upper < 0)
@@ -77,12 +90,15 @@ MujocoHardware::Joint MujocoHardware::map_joint(const hw::ComponentInfo& joint, 
     throw_config_error("Effort range must allow zero: " + joint.name);
   }
   // Free joints use seven position coordinates and six velocity coordinates.
-  return {joint.name, model.jnt_qposadr[id], model.jnt_dofadr[id], lower, upper};
+  return { joint.name, model.jnt_qposadr[id], model.jnt_dofadr[id], lower, upper };
 }
 
-CallbackReturn MujocoHardware::on_init(const hw::HardwareInfo& info)
+hardware_interface::CallbackReturn MujocoHardware::on_init(const hardware_interface::HardwareInfo& info)
 {
-  if(SystemInterface::on_init(info) != CallbackReturn::SUCCESS) return CallbackReturn::ERROR;
+  if(SystemInterface::on_init(info) != hardware_interface::CallbackReturn::SUCCESS)
+  {
+    return hardware_interface::CallbackReturn::ERROR;
+  }
   try
   {
     if(info.joints.empty() || !info.sensors.empty() || !info.gpios.empty())
@@ -94,12 +110,12 @@ CallbackReturn MujocoHardware::on_init(const hw::HardwareInfo& info)
     {
       throw_config_error("Invalid MuJoCo hardware URDF");
     }
-    robot_model_interface::RobotDescription description{{}, info.original_xml, urdf.getName()};
+    robot_model_interface::RobotDescription description{ {}, info.original_xml, urdf.getName() };
     if(const auto path = info.hardware_parameters.find("source_path"); path != info.hardware_parameters.end())
     {
       description.source_path = path->second;
     }
-    scene_ = std::make_unique<robot_motion_mujoco::MujocoModel>(description);
+    scene_ = std::make_unique<robot_mujoco_model::MujocoModel>(description);
     joints_.reserve(info.joints.size());
     std::unordered_set<std::string> names;
     for(const auto& joint : info.joints)
@@ -110,162 +126,294 @@ CallbackReturn MujocoHardware::on_init(const hw::HardwareInfo& info)
       }
       joints_.push_back(map_joint(joint, urdf));
     }
-    RCLCPP_INFO(logger_, "Loaded %zu joints with five command interfaces each, timestep=%.6f s", joints_.size(), scene_->model().opt.timestep);
-    return CallbackReturn::SUCCESS;
+    state_ = HardwareState(joints_.size());
+    command_ = HardwareCommand(joints_.size());
+    submitted_ = HardwareCommand(joints_.size());
+    state_buffer_.emplace(state_);
+    command_buffer_.emplace(command_);
+    RCLCPP_INFO(logger_, "Loaded %zu joints with five command interfaces each, timestep=%.6f s", joints_.size(),
+                scene_->model().opt.timestep);
+    return hardware_interface::CallbackReturn::SUCCESS;
   }
   catch(const LoggedConfigError&)
   {
-    return CallbackReturn::ERROR;
+    return hardware_interface::CallbackReturn::ERROR;
   }
   catch(const std::exception& error)
   {
     RCLCPP_ERROR(logger_, "%s", error.what());
-    return CallbackReturn::ERROR;
+    return hardware_interface::CallbackReturn::ERROR;
   }
 }
 
-std::vector<hw::StateInterface> MujocoHardware::export_state_interfaces()
+std::vector<hardware_interface::StateInterface> MujocoHardware::export_state_interfaces()
 {
-  std::vector<hw::StateInterface> interfaces;
+  std::vector<hardware_interface::StateInterface> interfaces;
   for(std::size_t i = 0; i < joints_.size(); ++i)
   {
-    auto& joint = joints_[i];
+    auto& joint = state_.joints[i];
     for(const auto& state : info_.joints[i].state_interfaces)
     {
       double* value = &joint.effort;
-      if(state.name == hw::HW_IF_POSITION) value = &joint.position;
-      if(state.name == hw::HW_IF_VELOCITY) value = &joint.velocity;
-      interfaces.emplace_back(joint.name, state.name, value);
+      if(state.name == hardware_interface::HW_IF_POSITION)
+      {
+        value = &joint.position;
+      }
+      if(state.name == hardware_interface::HW_IF_VELOCITY)
+      {
+        value = &joint.velocity;
+      }
+      interfaces.emplace_back(joints_[i].name, state.name, value);
     }
   }
   return interfaces;
 }
 
-std::vector<hw::CommandInterface> MujocoHardware::export_command_interfaces()
+std::vector<hardware_interface::CommandInterface> MujocoHardware::export_command_interfaces()
 {
-  std::vector<hw::CommandInterface> interfaces;
+  std::vector<hardware_interface::CommandInterface> interfaces;
   interfaces.reserve(joints_.size() * kCommandFields.size());
-  for(auto& joint : joints_)
+  for(std::size_t i = 0; i < joints_.size(); ++i)
   {
     for(const auto& field : kCommandFields)
     {
-      interfaces.emplace_back(joint.name, field.name, &(joint.command.*field.value));
+      interfaces.emplace_back(joints_[i].name, field.name, &(command_.joints[i].*field.value));
     }
   }
   return interfaces;
 }
 
-CallbackReturn MujocoHardware::on_configure(const rclcpp_lifecycle::State&)
+hardware_interface::CallbackReturn MujocoHardware::on_configure(const rclcpp_lifecycle::State&)
 {
-  scene_->reset();
   stop();
-  return sample() == return_type::OK ? CallbackReturn::SUCCESS : CallbackReturn::ERROR;
-}
-
-CallbackReturn MujocoHardware::on_activate(const rclcpp_lifecycle::State&)
-{
-  for(auto& joint : joints_) clear(joint);
-  active_ = true;
-  return CallbackReturn::SUCCESS;
-}
-
-CallbackReturn MujocoHardware::on_deactivate(const rclcpp_lifecycle::State&)
-{
-  return stop();
-}
-
-CallbackReturn MujocoHardware::on_shutdown(const rclcpp_lifecycle::State&)
-{
-  return stop();
-}
-
-CallbackReturn MujocoHardware::on_error(const rclcpp_lifecycle::State&)
-{
-  return stop();
-}
-
-return_type MujocoHardware::perform_command_mode_switch(
-    const std::vector<std::string>&, const std::vector<std::string>& stop_interfaces)
-{
-  for(auto& joint : joints_)
+  scene_->reset();
+  failed_ = false;
+  if(!publish_state())
   {
+    return hardware_interface::CallbackReturn::ERROR;
+  }
+  receive_state();
+  return hardware_interface::CallbackReturn::SUCCESS;
+}
+
+hardware_interface::CallbackReturn MujocoHardware::on_activate(const rclcpp_lifecycle::State&)
+{
+  if(failed_ || !rclcpp::ok())
+  {
+    RCLCPP_ERROR(logger_, "Activation requires a healthy MuJoCo simulation and an active ROS context");
+    return hardware_interface::CallbackReturn::ERROR;
+  }
+  // Replace any unread command left over from the previous activation.
+  clear_commands();
+  publish_command();
+  try
+  {
+    simulation_thread_ = std::jthread([this](std::stop_token token) { run(token); });
+    return hardware_interface::CallbackReturn::SUCCESS;
+  }
+  catch(const std::exception& error)
+  {
+    RCLCPP_ERROR(logger_, "Failed to start MuJoCo simulation thread: %s", error.what());
+    return hardware_interface::CallbackReturn::ERROR;
+  }
+}
+
+hardware_interface::CallbackReturn MujocoHardware::on_deactivate(const rclcpp_lifecycle::State&)
+{
+  return stop();
+}
+
+hardware_interface::CallbackReturn MujocoHardware::on_shutdown(const rclcpp_lifecycle::State&)
+{
+  return stop();
+}
+
+hardware_interface::CallbackReturn MujocoHardware::on_error(const rclcpp_lifecycle::State&)
+{
+  return stop();
+}
+
+hardware_interface::return_type
+MujocoHardware::perform_command_mode_switch(const std::vector<std::string>&,
+                                            const std::vector<std::string>& stop_interfaces)
+{
+  bool changed = false;
+  for(std::size_t i = 0; i < joints_.size(); ++i)
+  {
+    const auto& name = joints_[i].name;
     for(const auto& key : stop_interfaces)
     {
       const auto slash = key.rfind('/');
-      if(slash == joint.name.size() && key.compare(0, slash, joint.name) == 0)
+      if(slash == name.size() && key.compare(0, slash, name) == 0)
       {
-        clear(joint);
+        command_.joints[i] = {};
+        submitted_.joints[i] = {};
+        changed = true;
         break;
       }
     }
   }
-  return return_type::OK;
-}
-
-return_type MujocoHardware::read(const rclcpp::Time&, const rclcpp::Duration&)
-{
-  return sample();
-}
-
-return_type MujocoHardware::write(const rclcpp::Time&, const rclcpp::Duration&)
-{
-  if(!active_) return return_type::OK;
-  auto& data = scene_->data();
-  for(const auto& joint : joints_)
+  // Do not submit pending edits to other joints before the next write().
+  if(changed && simulation_thread_.joinable())
   {
-    const auto& command = joint.command;
+    publish_command();
+  }
+  return hardware_interface::return_type::OK;
+}
+
+hardware_interface::return_type MujocoHardware::read(const rclcpp::Time&, const rclcpp::Duration&)
+{
+  if(failed_)
+  {
+    return hardware_interface::return_type::ERROR;
+  }
+  receive_state();
+  return hardware_interface::return_type::OK;
+}
+
+void MujocoHardware::receive_state()
+{
+  if(!state_buffer_->try_acquire())
+  {
+    return;
+  }
+  const auto& frame = state_buffer_->read_buffer();
+  std::copy(frame.joints.begin(), frame.joints.end(), state_.joints.begin());
+  state_.sequence = frame.sequence;
+  state_.stamp = frame.stamp;
+}
+
+hardware_interface::return_type MujocoHardware::write(const rclcpp::Time&, const rclcpp::Duration&)
+{
+  if(failed_)
+  {
+    return hardware_interface::return_type::ERROR;
+  }
+  if(!simulation_thread_.joinable())
+  {
+    return hardware_interface::return_type::OK;
+  }
+  for(std::size_t i = 0; i < joints_.size(); ++i)
+  {
+    if(!command_.joints[i].valid())
+    {
+      RCLCPP_ERROR(logger_, "Invalid joint command for %s", joints_[i].name.c_str());
+      stop();
+      return hardware_interface::return_type::ERROR;
+    }
+  }
+  std::copy(command_.joints.begin(), command_.joints.end(), submitted_.joints.begin());
+  publish_command();
+  return hardware_interface::return_type::OK;
+}
+
+void MujocoHardware::publish_command()
+{
+  auto& frame = command_buffer_->write_buffer();
+  std::copy(submitted_.joints.begin(), submitted_.joints.end(), frame.joints.begin());
+  frame.sequence = ++submitted_.sequence;
+  frame.stamp = std::chrono::steady_clock::now();
+  command_buffer_->publish();
+}
+
+void MujocoHardware::run(std::stop_token stop_token)
+{
+  try
+  {
+    rclcpp::WallRate rate(1.0 / scene_->model().opt.timestep);
+    while(!stop_token.stop_requested())
+    {
+      if(!rclcpp::ok() || !step() || !publish_state())
+      {
+        failed_ = true;
+        return;
+      }
+      rate.sleep();
+    }
+  }
+  catch(const std::exception& error)
+  {
+    RCLCPP_ERROR(logger_, "MuJoCo simulation thread failed: %s", error.what());
+    failed_ = true;
+  }
+}
+
+bool MujocoHardware::step()
+{
+  // Hold the last target, but recompute impedance using the current physics state every step.
+  command_buffer_->try_acquire();
+  const auto& frame = command_buffer_->read_buffer();
+  auto& data = scene_->data();
+  for(std::size_t i = 0; i < joints_.size(); ++i)
+  {
+    const auto& joint = joints_[i];
+    const auto& command = frame.joints[i];
     const double torque = command.effort + command.kp * (command.position - data.qpos[joint.qpos]) +
                           command.kd * (command.velocity - data.qvel[joint.dof]);
-    if(!command.valid() || !std::isfinite(torque))
+    if(!std::isfinite(torque))
     {
-      RCLCPP_ERROR(logger_, "Invalid joint command or computed torque for %s", joint.name.c_str());
-      stop();
-      return return_type::ERROR;
+      RCLCPP_ERROR(logger_, "Non-finite torque for %s", joint.name.c_str());
+      return false;
     }
     data.qfrc_applied[joint.dof] = std::clamp(torque, joint.lower, joint.upper);
   }
-  // The host owns the clock. One completed command batch advances one fixed physics step.
   scene_->step();
-  if(data.warning[mjWARN_BADQPOS].number || data.warning[mjWARN_BADQVEL].number ||
-     data.warning[mjWARN_BADQACC].number)
+  if(data.warning[mjWARN_BADQPOS].number || data.warning[mjWARN_BADQVEL].number || data.warning[mjWARN_BADQACC].number)
   {
     RCLCPP_ERROR(logger_, "MuJoCo detected unstable simulation state");
-    stop();
-    return return_type::ERROR;
+    return false;
   }
-  return return_type::OK;
+  return true;
 }
 
-return_type MujocoHardware::sample()
+bool MujocoHardware::publish_state()
 {
   const auto& data = scene_->data();
-  for(auto& joint : joints_)
+  auto& frame = state_buffer_->write_buffer();
+  for(std::size_t i = 0; i < joints_.size(); ++i)
   {
-    joint.position = data.qpos[joint.qpos];
-    joint.velocity = data.qvel[joint.dof];
-    joint.effort = data.qfrc_applied[joint.dof];
-    if(!std::isfinite(joint.position) || !std::isfinite(joint.velocity) || !std::isfinite(joint.effort))
+    const auto& joint = joints_[i];
+    auto& sample = frame.joints[i];
+    sample = { data.qpos[joint.qpos], data.qvel[joint.dof], data.qfrc_applied[joint.dof] };
+    if(!sample.valid())
     {
       RCLCPP_ERROR(logger_, "Non-finite joint state for %s", joint.name.c_str());
-      stop();
-      return return_type::ERROR;
+      return false;
     }
   }
-  return return_type::OK;
+  frame.sequence = ++state_sequence_;
+  frame.stamp = std::chrono::steady_clock::now();
+  state_buffer_->publish();
+  return true;
 }
 
-void MujocoHardware::clear(Joint& joint)
+void MujocoHardware::clear_commands()
 {
-  joint.command = {};
-  joint.effort = 0;
-  scene_->data().qfrc_applied[joint.dof] = 0;
+  std::fill(command_.joints.begin(), command_.joints.end(), JointCommand{});
+  std::fill(submitted_.joints.begin(), submitted_.joints.end(), JointCommand{});
 }
 
-CallbackReturn MujocoHardware::stop()
+hardware_interface::CallbackReturn MujocoHardware::stop()
 {
-  active_ = false;
-  for(auto& joint : joints_) clear(joint);
-  return CallbackReturn::SUCCESS;
+  if(simulation_thread_.joinable())
+  {
+    simulation_thread_.request_stop();
+    simulation_thread_.join();
+    receive_state();
+  }
+  clear_commands();
+  for(auto& joint : state_.joints)
+  {
+    joint.effort = 0.0;
+  }
+  if(scene_)
+  {
+    for(const auto& joint : joints_)
+    {
+      scene_->data().qfrc_applied[joint.dof] = 0.0;
+    }
+  }
+  return hardware_interface::CallbackReturn::SUCCESS;
 }
 
 }  // namespace robot_motion_hardware

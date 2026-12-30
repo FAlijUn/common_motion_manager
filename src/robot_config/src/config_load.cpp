@@ -29,6 +29,20 @@ YAML::Node read_yaml(const std::string& file)
   }
 }
 
+HardwareConfig read_hardware(const YAML::Node& hardware, const std::string& file)
+{
+  if(!hardware.IsMap())
+  {
+    throw std::invalid_argument(file + ": expected a hardware mapping");
+  }
+  const auto plugin = hardware["plugin"];
+  if(!plugin || !plugin.IsScalar() || plugin.Scalar().find_first_not_of(" \t\r\n") == std::string::npos)
+  {
+    throw std::invalid_argument(file + ": expected a nonempty hardware.plugin");
+  }
+  return {plugin.Scalar()};
+}
+
 void read_trajectory(const YAML::Node& settings, const std::string& context, ControllerConfig& config)
 {
   if(const auto mode = settings["control_mode"])
@@ -148,6 +162,48 @@ RobotConfig ConfigLoad::load_robot_config(const std::filesystem::path& path)
       throw std::invalid_argument(file + ": robot.base_type must be fixed or floating");
     }
   }
+  if(const auto hardware = document["hardware"])
+  {
+    config.hardware = read_hardware(hardware, file);
+  }
+  if(const auto manager = document["controller_manager"])
+  {
+    if(!manager.IsMap())
+    {
+      throw std::invalid_argument(file + ": expected a controller_manager mapping");
+    }
+    try
+    {
+      if(const auto rate = manager["update_rate"])
+      {
+        config.controller_manager.update_rate = rate.as<double>();
+      }
+      if(const auto priority = manager["thread_priority"])
+      {
+        config.controller_manager.thread_priority = priority.as<int>();
+      }
+    }
+    catch(const YAML::BadConversion& error)
+    {
+      throw std::invalid_argument(file + ": controller_manager: " + error.what());
+    }
+  }
+  if(const auto manager = document["task_manager"])
+  {
+    if(!manager.IsMap())
+    {
+      throw std::invalid_argument(file + ": expected a task_manager mapping");
+    }
+    if(const auto rate = manager["update_rate"])
+    {
+      const double value = rate.as<double>(std::numeric_limits<double>::quiet_NaN());
+      if(!std::isfinite(value) || value <= 0)
+      {
+        throw std::invalid_argument(file + ": task_manager.update_rate must be a positive finite number");
+      }
+      config.task_manager.update_rate = value;
+    }
+  }
   return config;
 }
 
@@ -180,20 +236,28 @@ RobotGroups ConfigLoad::load_robot_groups(const std::filesystem::path& path)
   {
     const auto name = entry.first.as<std::string>("");
     const auto group = entry.second;
-    if(name.empty() || name.find_first_of("/ \t\r\n") != std::string::npos || !group.IsMap() ||
-       group["type"].as<std::string>("") != "joint")
+    if(name.empty() || name.find_first_of("/ \t\r\n") != std::string::npos || !group.IsMap())
     {
-      throw std::invalid_argument(file + ": invalid or unsupported joint group: " + name);
+      throw std::invalid_argument(file + ": invalid joint group: " + name);
     }
     const auto controller = group["controller"].as<std::string>("");
-    bool optional = false;
-    if(group["optional"] && !YAML::convert<bool>::decode(group["optional"], optional))
+    const auto plugin = group["plugin"];
+    if(!plugin || !plugin.IsScalar() || plugin.Scalar().empty() ||
+       plugin.Scalar().find_first_of(" \t\r\n") != std::string::npos)
     {
-      throw std::invalid_argument(file + ": invalid optional flag for " + name);
+      throw std::invalid_argument(file + ": expected a plugin name for groups." + name + ".plugin");
     }
+    const auto read_flag = [&](const char* key) {
+      bool value = false;
+      if(const auto node = group[key]; node && !YAML::convert<bool>::decode(node, value))
+      {
+        throw std::invalid_argument(file + ": invalid " + key + " flag for " + name);
+      }
+      return value;
+    };
+    const RobotGroup settings{controller, plugin.Scalar(), read_flag("optional"), read_flag("activate_on_start")};
     if(controller.empty() || controller == "defaults" || controller.find_first_of("/ \t\r\n") != std::string::npos ||
-       !controllers.insert(controller).second ||
-       !result.groups.emplace(name, RobotGroup{controller, optional}).second)
+       !controllers.insert(controller).second || !result.groups.emplace(name, settings).second)
     {
       throw std::invalid_argument(file + ": invalid or duplicate controller/group: " + name);
     }

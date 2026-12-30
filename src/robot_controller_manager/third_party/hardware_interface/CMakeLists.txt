@@ -50,5 +50,13 @@ install(
 
 ament_export_targets(export_hardware_interface HAS_LIBRARY_TARGET)
 ament_export_dependencies(${THIS_PACKAGE_INCLUDE_DEPENDS})
+
+if(BUILD_TESTING)
+  find_package(ament_cmake_gtest REQUIRED)
+  find_package(Threads REQUIRED)
+  ament_add_gtest(test_resource_manager_locking test/test_resource_manager_locking.cpp TIMEOUT 30)
+  target_link_libraries(test_resource_manager_locking hardware_interface Threads::Threads)
+endif()
+
 ament_package()
 ament_generate_version_header(${PROJECT_NAME})

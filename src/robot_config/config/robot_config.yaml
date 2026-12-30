@@ -3,3 +3,14 @@ robot:
   robot_body: unitree_g1
   base_type: floating  # fixed 固定基座，floating 浮动基座
   end_effector:   # 留空或 none 仅加载本体，unitree_g1 加载双灵巧手，unitree_g1_rubber 加载双橡胶手
+
+hardware:
+  plugin: robot_motion_hardware/MujocoHardware  # pluginlib 注册名
+
+controller_manager:
+  update_rate: 500.0   # 控制线程频率，单位 Hz。500 Hz 对应 2 ms。
+  thread_priority: 0   # Linux 下 0 使用普通调度，1～99 使用 SCHED_FIFO，数值越大优先级越高。
+                       # 例如设为 50。申请失败时打印 WARN，沿用线程原有的调度策略继续运行。
+
+task_manager:
+  update_rate: 100.0   # 任务线程频率，单位 Hz。100 Hz 对应 10 ms。
