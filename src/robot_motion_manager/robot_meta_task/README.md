@@ -5,16 +5,35 @@
 1. [LowerBodyHome](xml/home/lower_body_home.xml) 让双腿和腰回位。等待期间，上半身保持任务开始时采样的关节位置。
 2. [UpperBodyHome](xml/home/upper_body_home.xml) 让双臂和已安装的灵巧手回位。此时持续刷新下半身目标，所有参与回位的组都稳定后才返回成功。
 
-调用方负责提供支撑和安排后续接管。任务不会切换基座类型、操作吊架、下放机器人或控制平衡。当前没有接入 `robot_task_manager`。
+调用方负责提供支撑和安排后续接管。任务不会切换基座类型、操作吊架、下放机器人或控制平衡。可通过 [RobotTaskManager](../robot_task_manager/README.md) 的 `ExecuteTask` Action 调用。
+
+## 通过 TaskFactory 创建任务
+
+宿主在初始化阶段显式注册任务，之后用任务名、JSON 参数字符串和已连接的 `TaskResources` 创建任务。
+
+```cpp
+#include <home/home.hpp>
+#include <robot_meta_task/task_factory.hpp>
+
+robot_meta_task::TaskFactory factory;
+robot_meta_task::register_home_task(factory, model.urdf_model());
+
+auto home = factory.create("home", R"({"groups":["left_arm","right_arm"]})", resources);
+```
+
+- `register_home_task()` 读取当前机型的配置，保存已装配且 YAML 允许的组。更换模型或修改回位配置后需重新构建工厂。
+- `create()` 通过 `nlohmann::json` 解析参数。空字符串等价于 `{}`，Home 使用注册时的全部可用组。显式指定的 `groups` 必须是非空字符串数组，重复、未知或不可用的组会导致创建失败。
+- 每次创建返回独立的 `TaskRunner`，初始状态为 `kReady`。宿主负责调用 `tick()` 并统一发布目标，资源需覆盖任务的整个生命周期。
+- 注册新任务时调用 `factory.register_task(name, creator)`。创建函数接收 `const nlohmann::json&` 和 `TaskResources&`，校验任务参数并返回 `std::unique_ptr<TaskRunner>`。参数对象仅在创建期间有效。注册完成后可通过 `has_task(name)` 查询，重复注册会报错并保留原创建函数。
 
 ## 配置
 
 - 默认从 `robot_config.yaml` 读取 `robot.robot_body`，加载 `config/<robot_body>/home.yaml`。找不到对应文件时会报告完整路径，不会回退到其他机型。
-- [robot_groups.yaml](../../robot_config/config/unitree_g1/robot_groups.yaml) 将逻辑组名映射到控制器实例。当前只支持 `type: joint`。左右灵巧手设为可选组，只有整组关节都不存在时才跳过。
+- [robot_groups.yaml](../../robot_config/config/unitree_g1/robot_groups.yaml) 用 `controller` 将逻辑组名映射到控制器实例，`plugin` 指定管理器加载的插件。左右灵巧手设为可选组，只有整组关节都不存在时才跳过。
 - [joint_command_controller_config.yaml](../../robot_config/config/unitree_g1/joint_command_controller_config.yaml) 定义控制器的关节顺序、指令限幅和轨迹模式。轨迹插值由各组的 `JointCommandController` 负责。
 - [home.yaml](config/unitree_g1/home.yaml) 的 `home.stages` 定义上下半身分组。可选的 `home.groups` 进一步筛选关节组，筛选后没有关节的阶段会自动跳过。`home.targets` 按组名和关节名定义目标位置、刚度、阻尼和可选前馈力矩。默认全身回位，无手和橡胶手使用 29 个关节，灵巧手使用 43 个关节。目标和增益仅用于仿真，未做实机标定。
 - 创建任务时会按装配后的 URDF 和控制器配置校验选中组的关节完整性、限位和增益。未知组、重复组、缺少部分关节或没有可执行的组都会报错。
-- 默认要求每个关节的位置误差不超过 0.06 rad、速度绝对值不超过 0.08 rad/s，每个阶段均需连续保持 0.2 s。两个阶段共用 8 s 总时限。计时使用传入的控制周期。
+- 默认要求每个关节的位置误差不超过 0.06 rad、速度绝对值不超过 0.08 rad/s，每个阶段均需连续保持 0.2 s。两个阶段共用 8 s 总时限。计时使用传入的任务周期。
 
 ## 只让双臂回位
 
@@ -25,50 +44,116 @@ home:
   groups: [left_arm, right_arm]
 ```
 
-此时 Home 只申领左右臂的级联参考接口。`TaskResources` 按逻辑组名保存 `JointMotion`，每个实例只申领一个组的接口，负责发送整组指令、检查位置和速度、清零指令。Home 只等待双臂到位。腰、腿和手仍由原控制者管理。
+此时 Home 只向左右臂控制器提交目标，只等待双臂到位。腰、腿和手仍由原控制者管理。
 
 在 G1 仿真中，仅固定骨盆时腰部仍可在重力下倾倒，双臂可能无法到位。双臂回位测试由另一位控制者保持腰部姿态。如果没有独立的腰部控制，可将 `waist` 加入回位列表。
 
-## 控制循环
+## 独立任务线程按需读取状态
 
-先激活硬件和级联控制器，将各组的参考接口导入同一个 `hardware_interface::ResourceManager` 并设为可用。在控制循环外创建任务，可选的第三个参数可指定其他姿态 YAML 文件。
+宿主在控制器启动后连接状态读取端，任务初始化时按关节名称解析索引。
 
 ```cpp
-#include <robot_meta_task/home.hpp>
+robot_meta_task::TaskResources resources;
+resources.connect_robot_state(controller_manager.robot_state());
+const auto waist = resources.joint_index("waist_yaw_joint");
 
-auto home = robot_meta_task::make_home_task(hardware, model.urdf_model());
+// 行为树节点需要反馈时再读取。100 ms 是示例，超时阈值由任务决定。
+const auto* state = resources.read_state();
+if(state && !state->is_stale(std::chrono::milliseconds(100)))
+{
+  const auto& joint = state->joints[waist];
+  // 使用 joint.position、joint.velocity 和 joint.effort。
+}
 ```
 
-如需独立执行其中一个子树，第四个参数可以传入安装目录 `xml/home/` 下的文件名或绝对路径。单独执行时只申领该子树对应的组，调用方负责其他部位的支撑。
+- 仅 `read_state()` 会尝试读取新帧。首次有效帧到来前返回 `nullptr`。
+- 有新有效帧时更新缓存，否则返回上次有效状态。重复读取不刷新 `sequence` 或 `stamp`。
+- `is_stale(timeout)` 比较单调时钟与快照的 `stamp`，间隔达到阈值时返回 `true`。控制循环停止后缓存仍可读，使用前应检查时效。
+- 缓存归 `TaskResources` 所有，仅在同一任务线程内使用。下一次成功读取会覆盖数据。重新连接或传入 `nullptr` 会清空缓存，重连后需重新解析索引。
+
+## 独立任务线程的目标发布
+
+同一行为树的节点共享一个 [TaskResources](include/robot_meta_task/task_resources.hpp)。宿主在控制器启动后调用
+`resources.connect_motion_targets(controller_manager.motion_targets())`。重启控制器后需要重新连接，连接时会清空旧目标。
 
 ```cpp
-auto lower = robot_meta_task::make_home_task(hardware, model.urdf_model(), {}, "lower_body_home.xml");
+// 节点在本轮 tick 中各自提交填好的 robot_common::MotionTarget。
+resources.add_motion_target(left_leg);
+resources.add_motion_target(right_leg);
+
+// 宿主在 tick 结束时统一发布一次。
+const bool accepted = resources.publish();
+```
+
+每组只添加一次。发布会清空本轮暂存，空帧或无效帧返回 `false`。仅在确实要丢弃整帧时调用
+`resources.clear_motion_targets()`，它会一并丢弃其他组的目标和待发的清零指令。
+
+## 在任务中使用 JointMotion
+
+任务持有每个控制组的 [JointMotion](include/robot_meta_task/joint_motion.hpp)，同一任务的多个组可以共享一份
+`TaskResources`。先连接反馈和发布端，再用完整的 `JointGroupTarget` 构造各组。下例的 `pose` 来自 `load_home_pose()`。
+
+```cpp
+robot_meta_task::TaskResources resources;
+resources.connect_robot_state(controller_manager.robot_state());
+resources.connect_motion_targets(controller_manager.motion_targets());
+const auto& group = pose.groups.at("waist");
+robot_meta_task::JointMotion waist(resources, group, std::chrono::milliseconds(100));
+
+// 本轮各组分别填写目标，由宿主统一发布。
+waist.command(group.joints);
+const bool accepted = resources.publish();
+```
+
+- 构造时校验控制器是否可写、关节数量及顺序，按关节名缓存整机状态索引。资源必须比 `JointMotion` 存活更久。任一通道重连后，需重新创建各组实例。
+- `capture_positions()` 按需读取反馈，将位置写入传入的目标，速度和前馈力矩清零，保留增益。无有效反馈或反馈过期时抛出异常，目标保持原值。
+- `settled()` 比较实际位置、速度和目标值，反馈缺失或过期时返回 `false`。反馈超时默认 100 ms，构造时可单独设置。
+- `command()` 只暂存目标。`clear()` 将本组待发目标替换为五个字段全零的指令，保留其他组。需要停用输出时，宿主还需调用 `publish()` 发送这一帧。
+
+## 在任务线程执行 Home
+
+`RobotControllerManager` 启动后，宿主将本次运行的两个通道连接到同一个 `TaskResources`。创建任务时会校验各组是否可写、关节顺序和反馈索引。资源对象必须比任务存活更久。控制器重启后，重新连接通道并重建任务。
+
+```cpp
+#include <home/home.hpp>
+
+robot_meta_task::TaskResources resources;
+resources.connect_robot_state(controller_manager.robot_state());
+resources.connect_motion_targets(controller_manager.motion_targets());
+auto home = robot_meta_task::make_home_task(resources, model.urdf_model());
+```
+
+首次调用 `tick()` 前，宿主应等待 `resources.read_state()` 返回有效且未过期的反馈。以下代码在任务线程每周期执行一次，`period` 为实际经过的 `std::chrono::nanoseconds`。
+
+```cpp
+const auto status = home->tick(period);
+// 同一线程可在此补充其他组的目标。
+const bool accepted = resources.publish();
+```
+
+- `Home` 通过 `JointMotion` 按需读取反馈、暂存整组目标。下半身完成的同一轮由上半身节点填写全身目标。宿主每轮只发布一次，包含任务结束的那一轮。发布被拒绝时，宿主应检查通道和组配置，不能假设目标已送达。
+- 首次执行时没有有效反馈或反馈已过期，任务直接失败，不产生运动目标。反馈时效按单调时钟计算，达到 100 ms 即过期。
+- 其他线程可调用 `cancel()` 或读取 `status()`。运行中取消、超时或反馈过期时，节点将参与组的目标替换为全零指令，其他组保持不变。宿主需要发布该帧并保留外部支撑。首次执行前取消不会生成指令。失败原因可从 `error()` 读取。
+- `kSucceeded` 表示已回位。终态后再次调用 `tick()` 不会刷新目标。需要保持姿态时，由后续控制者从下一周期接管。无人接管时，底层控制器按 `command_timeout` 清零，默认超时为 0.1 s。
+
+第三个参数可指定其他姿态 YAML。若文件没有 `home.stages`，则沿用机型默认的阶段划分。分组和控制器配置按 `robot_config.yaml` 中的 `robot_body` 选择，需与传入的模型一致。
+
+第四个参数可指定安装目录 `xml/home/` 下的子树文件名或绝对路径。独立子树只需要本阶段的组，调用方负责其他部位的支撑。
+
+```cpp
+auto lower = robot_meta_task::make_home_task(resources, model.urdf_model(), {}, "lower_body_home.xml");
 // 单独执行上半身时改用 "upper_body_home.xml"。
 ```
 
-第三个参数指定的 YAML 只替换回位配置。旧版自定义文件若只提供 `home.groups` 和目标，未定义 `home.stages`，则沿用该机型默认的阶段划分。分组和控制器配置始终按 `robot_config.yaml` 中的 `robot_body` 选择，需与传入的模型一致。
-
-每个控制周期在硬件 `read()` 成功后、各组控制器 `update()` 前执行以下逻辑，最后由调用方执行硬件 `write()`。这里的 `period` 为 `rclcpp::Duration`。
-
-```cpp
-const auto status = home->tick(std::chrono::nanoseconds(period.nanoseconds()));
-```
-
-- `TaskRunner` 通过 `TaskContext` 将控制周期传给行为树。运行中的 `MoveToHome` 负责写入参考指令、检查关节反馈和判断是否到位。
-- `tick()` 和控制器更新在同一线程执行。其他线程可以读取 `status()` 或调用 `cancel()`。取消在下一次运行中的 `tick()` 生效。正在执行的 Home 被取消或超时时，节点会清零指令和增益。调用方应保留外部支撑，并让控制器处理该帧。
-- `kSucceeded` 表示已回位。再次调用 `tick()` 只返回最终状态，不会刷新指令。需要保持姿态时，由控制层接管，持续发送目标。没有新指令时，底层控制器按 `command_timeout` 清零，默认超时为 0.1 s。
-- 交接时在最后一帧被控制器消费后销毁任务（`home.reset()`），释放参考接口，再由下一位控制者申领。硬件和控制器的生命周期要覆盖整个任务。
-- 失败原因可从 `error()` 读取。创建任务时的配置错误和接口申领失败会抛出异常。
-
 ## 仿真测试
 
-在 `control-framework-dev:humble-cu132` 容器内执行以下命令。测试通过固定骨盆模拟外部支撑，用 2 ms 步长运行 MuJoCo、硬件插件和级联控制器。
+在 `control-framework-dev:humble-cu132` 容器内执行以下命令。`robot_meta_task` 测试行为树分组、阶段切换和异常处理。`robot_controller_manager` 使用固定骨盆的 G1 和 MuJoCo 验证回位、目标接管和控制器超时。
 
 ```bash
 cd /workspace
 source /opt/ros/humble/setup.bash
-colcon build --packages-up-to robot_meta_task --cmake-args -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=ON
+colcon build --packages-up-to robot_controller_manager --cmake-args -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=ON
 source install/setup.bash
-colcon test --packages-select robot_config robot_controllers robot_meta_task --return-code-on-test-failure --ctest-args --output-on-failure
-colcon test-result --test-result-base build/robot_meta_task --verbose
+colcon test --packages-select robot_meta_task robot_controller_manager --return-code-on-test-failure --ctest-args --output-on-failure
+colcon test-result --verbose
 ```

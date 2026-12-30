@@ -14,6 +14,7 @@
 
 #include "hardware_interface/resource_manager.hpp"
 
+#include <algorithm>
 #include <functional>
 #include <map>
 #include <memory>
@@ -41,6 +42,12 @@ namespace hardware_interface
 namespace
 {
 const auto kResourceManagerLogger = rclcpp::get_logger("resource_manager");
+
+// The caller holds resource_interfaces_lock_ through any subsequent lookup or claim.
+bool contains_interface(const std::vector<std::string>& interfaces, const std::string& key)
+{
+  return std::find(interfaces.begin(), interfaces.end(), key) != interfaces.end();
+}
 }  // namespace
 
 auto trigger_and_print_hardware_state_transition = [](auto transition, const std::string transition_name,
@@ -633,7 +640,7 @@ ResourceManager::ResourceManager(const std::string& urdf, bool validate_interfac
 
 bool ResourceManager::shutdown_components()
 {
-  std::unique_lock<std::recursive_mutex> guard(resource_interfaces_lock_);
+  std::lock_guard<std::recursive_mutex> guard(resources_lock_);
   bool shutdown_status = true;
   for (auto const& hw_info : resource_storage_->hardware_info_map_)
   {
@@ -699,12 +706,12 @@ bool ResourceManager::is_urdf_already_loaded() const
 // CM API: Called in "update"-thread
 LoanedStateInterface ResourceManager::claim_state_interface(const std::string& key)
 {
-  if (!state_interface_is_available(key))
+  std::lock_guard<std::recursive_mutex> guard(resource_interfaces_lock_);
+  if (!contains_interface(resource_storage_->available_state_interfaces_, key))
   {
     throw std::runtime_error(std::string("State interface with key '") + key + "' does not exist");
   }
 
-  std::lock_guard<std::recursive_mutex> guard(resource_interfaces_lock_);
   return LoanedStateInterface(resource_storage_->state_interface_map_.at(key));
 }
 
@@ -731,9 +738,7 @@ std::vector<std::string> ResourceManager::available_state_interfaces() const
 bool ResourceManager::state_interface_is_available(const std::string& name) const
 {
   std::lock_guard<std::recursive_mutex> guard(resource_interfaces_lock_);
-  return std::find(resource_storage_->available_state_interfaces_.begin(),
-                   resource_storage_->available_state_interfaces_.end(),
-                   name) != resource_storage_->available_state_interfaces_.end();
+  return contains_interface(resource_storage_->available_state_interfaces_, name);
 }
 
 // CM API: Called in "callback/slow"-thread
@@ -749,14 +754,15 @@ void ResourceManager::import_controller_reference_interfaces(const std::string& 
 // CM API: Called in "callback/slow"-thread
 std::vector<std::string> ResourceManager::get_controller_reference_interface_names(const std::string& controller_name)
 {
+  std::lock_guard<std::recursive_mutex> guard(resource_interfaces_lock_);
   return resource_storage_->controllers_reference_interfaces_map_.at(controller_name);
 }
 
 // CM API: Called in "update"-thread
 void ResourceManager::make_controller_reference_interfaces_available(const std::string& controller_name)
 {
-  auto interface_names = resource_storage_->controllers_reference_interfaces_map_.at(controller_name);
   std::lock_guard<std::recursive_mutex> guard(resource_interfaces_lock_);
+  const auto& interface_names = resource_storage_->controllers_reference_interfaces_map_.at(controller_name);
   resource_storage_->available_command_interfaces_.insert(resource_storage_->available_command_interfaces_.end(),
                                                           interface_names.begin(), interface_names.end());
 }
@@ -764,9 +770,8 @@ void ResourceManager::make_controller_reference_interfaces_available(const std::
 // CM API: Called in "update"-thread
 void ResourceManager::make_controller_reference_interfaces_unavailable(const std::string& controller_name)
 {
-  auto interface_names = resource_storage_->controllers_reference_interfaces_map_.at(controller_name);
-
   std::lock_guard<std::recursive_mutex> guard(resource_interfaces_lock_);
+  const auto& interface_names = resource_storage_->controllers_reference_interfaces_map_.at(controller_name);
   for (const auto& interface : interface_names)
   {
     auto found_it = std::find(resource_storage_->available_command_interfaces_.begin(),
@@ -779,15 +784,43 @@ void ResourceManager::make_controller_reference_interfaces_unavailable(const std
   }
 }
 
+bool ResourceManager::try_make_controller_reference_interfaces_unavailable(const std::string& controller_name)
+{
+  // Keep new claims out between the last check and withdrawal of the entire group.
+  std::lock_guard<std::recursive_mutex> guard(resource_interfaces_lock_);
+  std::lock_guard<std::recursive_mutex> guard_claimed(claimed_command_interfaces_lock_);
+  for (const auto& key : resource_storage_->controllers_reference_interfaces_map_.at(controller_name))
+  {
+    if (resource_storage_->claimed_command_interface_map_.at(key))
+    {
+      return false;
+    }
+  }
+  make_controller_reference_interfaces_unavailable(controller_name);
+  return true;
+}
+
 // CM API: Called in "callback/slow"-thread
 void ResourceManager::remove_controller_reference_interfaces(const std::string& controller_name)
 {
-  auto interface_names = resource_storage_->controllers_reference_interfaces_map_.at(controller_name);
-  resource_storage_->controllers_reference_interfaces_map_.erase(controller_name);
-
   std::lock_guard<std::recursive_mutex> guard(resource_interfaces_lock_);
   std::lock_guard<std::recursive_mutex> guard_claimed(claimed_command_interfaces_lock_);
+  const auto& interface_names = resource_storage_->controllers_reference_interfaces_map_.at(controller_name);
+  // A loan points directly into command_interface_map_. Check the whole group before erasing anything.
+  for (const auto& key : interface_names)
+  {
+    if (resource_storage_->claimed_command_interface_map_.at(key))
+    {
+      throw std::runtime_error("Cannot remove claimed command interface '" + key + "'");
+    }
+  }
+  auto& available = resource_storage_->available_command_interfaces_;
+  for (const auto& key : interface_names)
+  {
+    available.erase(std::remove(available.begin(), available.end(), key), available.end());
+  }
   resource_storage_->remove_command_interfaces(interface_names);
+  resource_storage_->controllers_reference_interfaces_map_.erase(controller_name);
 }
 
 // CM API: Called in "callback/slow"-thread
@@ -837,7 +870,8 @@ std::vector<std::string> ResourceManager::get_cached_controllers_to_hardware(con
 // CM API: Called in "update"-thread
 bool ResourceManager::command_interface_is_claimed(const std::string& key) const
 {
-  if (!command_interface_is_available(key))
+  std::lock_guard<std::recursive_mutex> guard(resource_interfaces_lock_);
+  if (!contains_interface(resource_storage_->available_command_interfaces_, key))
   {
     return false;
   }
@@ -849,21 +883,23 @@ bool ResourceManager::command_interface_is_claimed(const std::string& key) const
 // CM API: Called in "update"-thread
 LoanedCommandInterface ResourceManager::claim_command_interface(const std::string& key)
 {
-  if (!command_interface_is_available(key))
+  std::lock_guard<std::recursive_mutex> guard(resource_interfaces_lock_);
+  if (!contains_interface(resource_storage_->available_command_interfaces_, key))
   {
     throw std::runtime_error(std::string("Command interface with '") + key + "' does not exist");
   }
 
   std::lock_guard<std::recursive_mutex> guard_claimed(claimed_command_interfaces_lock_);
-  if (command_interface_is_claimed(key))
+  auto& claimed = resource_storage_->claimed_command_interface_map_.at(key);
+  if (claimed)
   {
     throw std::runtime_error(std::string("Command interface with '") + key + "' is already claimed");
   }
 
-  resource_storage_->claimed_command_interface_map_[key] = true;
-  std::lock_guard<std::recursive_mutex> guard(resource_interfaces_lock_);
-  return LoanedCommandInterface(resource_storage_->command_interface_map_.at(key),
-                                std::bind(&ResourceManager::release_command_interface, this, key));
+  LoanedCommandInterface loan(resource_storage_->command_interface_map_.at(key),
+                              std::bind(&ResourceManager::release_command_interface, this, key));
+  claimed = true;
+  return loan;
 }
 
 // CM API: Called in "update"-thread
@@ -877,6 +913,7 @@ void ResourceManager::release_command_interface(const std::string& key)
 std::vector<ResourceManager::CommandStatePair> ResourceManager::command_state_pairs() const
 {
   std::lock_guard<std::recursive_mutex> guard(resources_lock_);
+  std::lock_guard<std::recursive_mutex> interfaces_guard(resource_interfaces_lock_);
   std::vector<CommandStatePair> result;
   for (const auto& component : resource_storage_->hardware_info_map_) {
     for (const auto& key : component.second.command_interfaces) {
@@ -911,14 +948,14 @@ std::vector<std::string> ResourceManager::available_command_interfaces() const
 bool ResourceManager::command_interface_is_available(const std::string& name) const
 {
   std::lock_guard<std::recursive_mutex> guard(resource_interfaces_lock_);
-  return std::find(resource_storage_->available_command_interfaces_.begin(),
-                   resource_storage_->available_command_interfaces_.end(),
-                   name) != resource_storage_->available_command_interfaces_.end();
+  return contains_interface(resource_storage_->available_command_interfaces_, name);
 }
 
 void ResourceManager::import_component(std::unique_ptr<ActuatorInterface> actuator, const HardwareInfo& hardware_info)
 {
   std::lock_guard<std::recursive_mutex> guard(resources_lock_);
+  std::lock_guard<std::recursive_mutex> interfaces_guard(resource_interfaces_lock_);
+  std::lock_guard<std::recursive_mutex> guard_claimed(claimed_command_interfaces_lock_);
   resource_storage_->initialize_actuator(std::move(actuator), hardware_info);
   read_write_status.failed_hardware_names.reserve(
       resource_storage_->actuators_.size() + resource_storage_->sensors_.size() + resource_storage_->systems_.size());
@@ -927,6 +964,7 @@ void ResourceManager::import_component(std::unique_ptr<ActuatorInterface> actuat
 void ResourceManager::import_component(std::unique_ptr<SensorInterface> sensor, const HardwareInfo& hardware_info)
 {
   std::lock_guard<std::recursive_mutex> guard(resources_lock_);
+  std::lock_guard<std::recursive_mutex> interfaces_guard(resource_interfaces_lock_);
   resource_storage_->initialize_sensor(std::move(sensor), hardware_info);
   read_write_status.failed_hardware_names.reserve(
       resource_storage_->actuators_.size() + resource_storage_->sensors_.size() + resource_storage_->systems_.size());
@@ -935,6 +973,8 @@ void ResourceManager::import_component(std::unique_ptr<SensorInterface> sensor, 
 void ResourceManager::import_component(std::unique_ptr<SystemInterface> system, const HardwareInfo& hardware_info)
 {
   std::lock_guard<std::recursive_mutex> guard(resources_lock_);
+  std::lock_guard<std::recursive_mutex> interfaces_guard(resource_interfaces_lock_);
+  std::lock_guard<std::recursive_mutex> guard_claimed(claimed_command_interfaces_lock_);
   resource_storage_->initialize_system(std::move(system), hardware_info);
   read_write_status.failed_hardware_names.reserve(
       resource_storage_->actuators_.size() + resource_storage_->sensors_.size() + resource_storage_->systems_.size());
@@ -1097,6 +1137,7 @@ return_type ResourceManager::set_component_state(const std::string& component_na
   using std::placeholders::_1;
   using std::placeholders::_2;
 
+  std::lock_guard<std::recursive_mutex> guard(resources_lock_);
   auto found_it = resource_storage_->hardware_info_map_.find(component_name);
 
   if (found_it == resource_storage_->hardware_info_map_.end())
@@ -1147,7 +1188,7 @@ return_type ResourceManager::set_component_state(const std::string& component_na
     return false;
   };
 
-  std::lock_guard<std::recursive_mutex> guard(resources_lock_);
+  std::lock_guard<std::recursive_mutex> interfaces_guard(resource_interfaces_lock_);
   bool found = find_set_component_state(std::bind(&ResourceStorage::set_component_state<Actuator>,
                                                   resource_storage_.get(), _1, _2),
                                         resource_storage_->actuators_);
@@ -1181,6 +1222,7 @@ HardwareReadWriteStatus ResourceManager::read(const rclcpp::Time& time, const rc
       {
         read_write_status.ok = false;
         read_write_status.failed_hardware_names.push_back(component.get_name());
+        std::lock_guard<std::recursive_mutex> interfaces_guard(resource_interfaces_lock_);
         resource_storage_->remove_all_hardware_interfaces_from_available_list(component.get_name());
       }
     }
@@ -1207,6 +1249,7 @@ HardwareReadWriteStatus ResourceManager::write(const rclcpp::Time& time, const r
       {
         read_write_status.ok = false;
         read_write_status.failed_hardware_names.push_back(component.get_name());
+        std::lock_guard<std::recursive_mutex> interfaces_guard(resource_interfaces_lock_);
         resource_storage_->remove_all_hardware_interfaces_from_available_list(component.get_name());
       }
     }

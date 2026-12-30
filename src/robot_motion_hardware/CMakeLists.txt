@@ -5,10 +5,13 @@ find_package(ament_cmake REQUIRED)
 find_package(hardware_interface REQUIRED)
 find_package(pluginlib REQUIRED)
 find_package(rclcpp REQUIRED)
+find_package(robot_common REQUIRED)
+find_package(robot_config REQUIRED)
 find_package(robot_model_interface REQUIRED)
-find_package(robot_motion_mujoco REQUIRED)
+find_package(robot_mujoco_model REQUIRED)
 find_package(tinyxml2_vendor REQUIRED)
 find_package(TinyXML2 REQUIRED)
+find_package(Threads REQUIRED)
 find_package(urdf REQUIRED)
 
 # Share the five command fields without linking a controller against the simulator.
@@ -18,13 +21,16 @@ target_include_directories(joint_command INTERFACE
   $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>
   $<INSTALL_INTERFACE:include>)
 
+add_library(hardware_frames INTERFACE)
+target_link_libraries(hardware_frames INTERFACE joint_command)
+
 # The host only links the description builder. ResourceManager loads the driver via pluginlib.
-add_library(${PROJECT_NAME} SHARED src/mujoco_description.cpp)
+add_library(${PROJECT_NAME} SHARED src/hardware_description.cpp)
 target_compile_features(${PROJECT_NAME} PUBLIC cxx_std_20)
 target_include_directories(${PROJECT_NAME} PUBLIC
   $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>
   $<INSTALL_INTERFACE:include>)
-target_link_libraries(${PROJECT_NAME} PUBLIC robot_model_interface::robot_model_interface rclcpp::rclcpp
+target_link_libraries(${PROJECT_NAME} PUBLIC robot_config::robot_config robot_model_interface::robot_model_interface rclcpp::rclcpp
   PRIVATE tinyxml2::tinyxml2)
 
 add_library(mujoco_hardware SHARED src/mujoco_hardware.cpp)
@@ -33,20 +39,24 @@ target_include_directories(mujoco_hardware PUBLIC
   $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>
   $<INSTALL_INTERFACE:include>)
 target_link_libraries(mujoco_hardware
-  PUBLIC hardware_interface::hardware_interface rclcpp::rclcpp
-  PRIVATE pluginlib::pluginlib robot_motion_mujoco::mujoco_model urdf::urdf)
+  PUBLIC hardware_interface::hardware_interface rclcpp::rclcpp robot_common::robot_common hardware_frames
+  PRIVATE pluginlib::pluginlib robot_mujoco_model::robot_mujoco_model urdf::urdf Threads::Threads)
 set_target_properties(mujoco_hardware PROPERTIES INSTALL_RPATH "$<TARGET_FILE_DIR:mujoco::mujoco>")
 pluginlib_export_plugin_description_file(hardware_interface mujoco_hardware.xml)
 
 install(DIRECTORY include/ DESTINATION include)
-install(TARGETS ${PROJECT_NAME} mujoco_hardware joint_command EXPORT export_${PROJECT_NAME} LIBRARY DESTINATION lib)
+install(TARGETS ${PROJECT_NAME} mujoco_hardware joint_command hardware_frames
+  EXPORT export_${PROJECT_NAME} LIBRARY DESTINATION lib)
 ament_export_targets(export_${PROJECT_NAME} HAS_LIBRARY_TARGET)
-ament_export_dependencies(robot_model_interface hardware_interface rclcpp)
+ament_export_dependencies(robot_common robot_config robot_model_interface hardware_interface rclcpp)
 
 if(BUILD_TESTING)
   find_package(ament_cmake_gtest REQUIRED)
+  ament_add_gtest(test_hardware_frames test/test_hardware_frames.cpp)
+  target_link_libraries(test_hardware_frames hardware_frames robot_common::robot_common)
+
   ament_add_gtest(test_mujoco_hardware test/test_mujoco_hardware.cpp)
   target_link_libraries(test_mujoco_hardware ${PROJECT_NAME} hardware_interface::hardware_interface
-    robot_motion_mujoco::mujoco_model rclcpp::rclcpp)
+    robot_mujoco_model::robot_mujoco_model rclcpp::rclcpp)
 endif()
 ament_package()

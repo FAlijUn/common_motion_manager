@@ -22,6 +22,7 @@ enum class TaskStatus
 struct TaskContext
 {
   std::chrono::nanoseconds period{};
+  std::string current_stage;
 };
 
 class TaskRunner
@@ -43,6 +44,10 @@ public:
   const std::string& error() const noexcept
   {
     return error_;
+  }
+  const std::string& current_stage() const noexcept
+  {
+    return context_->current_stage;
   }
 
 private:

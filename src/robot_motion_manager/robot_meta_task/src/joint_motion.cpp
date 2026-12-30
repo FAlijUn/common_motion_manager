@@ -5,32 +5,41 @@
 
 namespace robot_meta_task
 {
-JointMotion::JointMotion(hardware_interface::ResourceManager& hardware, const JointGroupTarget& group)
+JointMotion::JointMotion(TaskResources& resources, const JointGroupTarget& group,
+                         std::chrono::steady_clock::duration state_timeout)
+  : resources_(resources)
+  , connection_version_(resources.connection_version())
+  , state_timeout_(state_timeout)
+  , target_(resources.motion_target_layout(group.controller))
 {
-  if(group.controller.empty() || group.joints.empty())
+  if(group.controller.empty() || group.joints.empty() || state_timeout_ <= std::chrono::steady_clock::duration::zero())
   {
-    throw std::invalid_argument("Missing controller or empty joint group");
+    throw std::invalid_argument("Missing controller, empty joint group or invalid state timeout");
   }
-  joints_.reserve(group.joints.size());
-  for(const auto& target : group.joints)
+  check_targets(group.joints);
+  state_indices_.reserve(group.joints.size());
+  for(const auto& joint : group.joints)
   {
-    const auto prefix = group.controller + "/" + target.joint + "/";
-    joints_.push_back(
-        { target.joint, hardware.claim_state_interface(target.joint + "/position"),
-          hardware.claim_state_interface(target.joint + "/velocity"),
-          hardware.claim_command_interface(prefix + "position"), hardware.claim_command_interface(prefix + "velocity"),
-          hardware.claim_command_interface(prefix + "effort"), hardware.claim_command_interface(prefix + "kp"),
-          hardware.claim_command_interface(prefix + "kd") });
+    state_indices_.push_back(resources_.joint_index(joint.joint));
+  }
+}
+
+void JointMotion::check_connection() const
+{
+  if(resources_.connection_version() != connection_version_)
+  {
+    throw std::logic_error("Recreate JointMotion after reconnecting task resources");
   }
 }
 
 void JointMotion::check_targets(std::span<const JointTarget> targets) const
 {
-  if(targets.size() != joints_.size())
+  check_connection();
+  if(targets.size() != target_.joints.size())
   {
     throw std::invalid_argument("Incomplete joint group command");
   }
-  for(std::size_t i = 0; i < joints_.size(); ++i)
+  for(std::size_t i = 0; i < targets.size(); ++i)
   {
     const auto& target = targets[i];
     if(!std::isfinite(target.position) || !std::isfinite(target.velocity) || !std::isfinite(target.effort) ||
@@ -38,24 +47,30 @@ void JointMotion::check_targets(std::span<const JointTarget> targets) const
     {
       throw std::invalid_argument("Invalid joint command for " + target.joint);
     }
-    if(target.joint != joints_[i].name)
+    if(target.joint != target_.joints[i].name)
     {
-      throw std::invalid_argument("Expected joint " + joints_[i].name + " in controller order");
+      throw std::invalid_argument("Expected joint " + target_.joints[i].name + " in controller order");
     }
   }
+}
+
+const robot_common::RobotState* JointMotion::feedback() const
+{
+  const auto* state = resources_.read_state();
+  return state && !state->is_stale(state_timeout_) ? state : nullptr;
 }
 
 void JointMotion::capture_positions(std::span<JointTarget> targets) const
 {
   check_targets(targets);
-  for(std::size_t i = 0; i < joints_.size(); ++i)
+  const auto* state = feedback();
+  if(!state)
   {
-    const double position = joints_[i].position.get_value();
-    if(!std::isfinite(position))
-    {
-      throw std::runtime_error("Non-finite feedback for " + joints_[i].name);
-    }
-    targets[i].position = position;
+    throw std::runtime_error("Missing or stale feedback for " + target_.controller);
+  }
+  for(std::size_t i = 0; i < targets.size(); ++i)
+  {
+    targets[i].position = state->joints[state_indices_[i]].position;
     targets[i].velocity = 0;
     targets[i].effort = 0;
   }
@@ -64,50 +79,54 @@ void JointMotion::capture_positions(std::span<JointTarget> targets) const
 void JointMotion::command(std::span<const JointTarget> targets)
 {
   check_targets(targets);
-  for(std::size_t i = 0; i < joints_.size(); ++i)
+  for(std::size_t i = 0; i < targets.size(); ++i)
   {
-    auto& joint = joints_[i];
+    auto& command = target_.joints[i];
     const auto& target = targets[i];
-    joint.q.set_value(target.position);
-    joint.dq.set_value(target.velocity);
-    joint.effort.set_value(target.effort);
-    joint.kp.set_value(target.kp);
-    joint.kd.set_value(target.kd);
+    command.position = target.position;
+    command.velocity = target.velocity;
+    command.effort = target.effort;
+    command.kp = target.kp;
+    command.kd = target.kd;
   }
+  resources_.add_motion_target(target_);
 }
 
 void JointMotion::clear()
 {
-  for(auto& joint : joints_)
+  check_connection();
+  for(auto& command : target_.joints)
   {
-    joint.q.set_value(0.0);
-    joint.dq.set_value(0.0);
-    joint.effort.set_value(0.0);
-    joint.kp.set_value(0.0);
-    joint.kd.set_value(0.0);
+    command.position = command.velocity = command.effort = command.kp = command.kd = 0.0;
   }
+  // A cancellation may follow a command in the same tick. Preserve other groups.
+  resources_.clear_motion_target(target_.controller);
+  resources_.add_motion_target(target_);
 }
 
 bool JointMotion::settled(std::span<const JointTarget> targets, double position_tolerance,
                           double velocity_tolerance) const
 {
   check_targets(targets);
-  bool reached = true;
-  for(std::size_t i = 0; i < joints_.size(); ++i)
+  if(!std::isfinite(position_tolerance) || position_tolerance < 0 || !std::isfinite(velocity_tolerance) ||
+     velocity_tolerance < 0)
   {
-    const auto& joint = joints_[i];
-    const double position = joint.position.get_value();
-    const double velocity = joint.velocity.get_value();
-    if(!std::isfinite(position) || !std::isfinite(velocity))
+    throw std::invalid_argument("Invalid joint settling tolerance");
+  }
+  const auto* state = feedback();
+  if(!state)
+  {
+    return false;
+  }
+  for(std::size_t i = 0; i < targets.size(); ++i)
+  {
+    const auto& joint = state->joints[state_indices_[i]];
+    if(std::abs(joint.position - targets[i].position) > position_tolerance ||
+       std::abs(joint.velocity - targets[i].velocity) > velocity_tolerance)
     {
-      throw std::runtime_error("Non-finite feedback for " + joint.name);
-    }
-    if(std::abs(position - targets[i].position) > position_tolerance ||
-       std::abs(velocity - targets[i].velocity) > velocity_tolerance)
-    {
-      reached = false;
+      return false;
     }
   }
-  return reached;
+  return true;
 }
 }  // namespace robot_meta_task

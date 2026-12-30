@@ -1,15 +1,48 @@
 #pragma once
 
-#include <robot_meta_task/joint_motion.hpp>
+#include <robot_common/motion_target.hpp>
+#include <robot_common/robot_state_reader.hpp>
 
-#include <map>
+#include <cstddef>
+#include <memory>
 #include <string>
+#include <vector>
 
 namespace robot_meta_task
 {
-// Each task owns only the groups it claims. Keys are logical names from robot_groups.yaml.
-struct TaskResources
+// Shared by the nodes of a behavior tree on one task thread.
+class TaskResources
 {
-  std::map<std::string, JointMotion> joint_motion;
+public:
+  // Connect once per controller run, before ticking the tree.
+  void connect_robot_state(std::shared_ptr<robot_common::RobotStateReader> reader);
+  void connect_motion_targets(std::shared_ptr<robot_common::MotionTargetPublisher> publisher);
+  std::size_t connection_version() const noexcept
+  {
+    return connection_version_;
+  }
+
+  std::size_t joint_index(const std::string& name) const;
+  const robot_common::MotionTarget& motion_target_layout(const std::string& controller) const;
+  // Refresh on demand. The returned snapshot belongs to this task and may be stale.
+  const robot_common::RobotState* read_state() noexcept;
+
+  // Nodes contribute complete groups. The host publishes once after the tick.
+  void add_motion_target(const robot_common::MotionTarget& target);
+  bool has_motion_targets() const noexcept { return pending_count_ != 0; }
+  void zero_pending_targets();
+  bool publish();
+  void clear_motion_targets();
+  void clear_motion_target(const std::string& controller);
+
+private:
+  std::size_t connection_version_{};
+  std::shared_ptr<robot_common::RobotStateReader> reader_;
+  robot_common::RobotState state_;
+  bool has_state_{};
+  std::shared_ptr<robot_common::MotionTargetPublisher> publisher_;
+  // Reuse nested joint/name storage for recurring groups. Only the active prefix is published.
+  std::vector<robot_common::MotionTarget> pending_;
+  std::size_t pending_count_{};
 };
 }  // namespace robot_meta_task

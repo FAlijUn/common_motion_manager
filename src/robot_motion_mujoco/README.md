@@ -1,8 +1,10 @@
 # 在 MuJoCo 中加载 G1
 
+`robot_motion_mujoco` 只提供 `model_preview` 和查看器启动脚本。
 预览程序通过 `RobotTaskManager` 读取 `robot_config/config/robot_config.yaml`，
-使用配置的 MoveIt 或 cuRobo 后端组装本体和末端。MuJoCo 在内存中导入组装后的
-URDF，解析 ROS 包中的网格，编译为临时 MJB 文件并交给查看器。退出时自动清理临时文件。
+使用配置的 MoveIt 或 cuRobo 后端组装本体和末端，再通过
+[`robot_mujoco_model`](../robot_motion_core/robot_mujoco_model) 加载组装后的 URDF。
+启动查看器时生成临时 MJB 文件，退出时自动清理。
 
 ## 编译与运行
 

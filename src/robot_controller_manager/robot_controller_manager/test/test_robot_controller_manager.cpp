@@ -1,0 +1,163 @@
+#include <robot_controller_manager/robot_controller_manager.hpp>
+
+#include <gtest/gtest.h>
+#include <rclcpp/utilities.hpp>
+#include <robot_config/config_load.hpp>
+
+#include <chrono>
+#include <thread>
+
+namespace
+{
+class ControllerManager : public testing::Test
+{
+protected:
+  void SetUp() override
+  {
+    rclcpp::init(0, nullptr);
+    config = robot_config::ConfigLoad::load_robot_config();
+    // Tests must never load a driver selected for a physical robot.
+    config.hardware.plugin = "robot_motion_hardware/MujocoHardware";
+    config.controller_manager = { 500.0, 0 };
+    model = robot_model_interface::RobotModelFactory::create(config);
+  }
+
+  void TearDown() override
+  {
+    manager.stop();
+    if(rclcpp::ok())
+    {
+      rclcpp::shutdown();
+    }
+  }
+
+  robot_config::RobotConfig config;
+  std::unique_ptr<robot_model_interface::RobotModelInterface> model;
+  robot_controller_manager::RobotControllerManager manager;
+};
+
+TEST_F(ControllerManager, CanStopBeforeFirstStart)
+{
+  manager.stop();
+  ASSERT_TRUE(manager.initialize(config, *model));
+  EXPECT_FALSE(manager.running());
+  manager.stop();
+  ASSERT_TRUE(manager.start());
+  EXPECT_TRUE(manager.running());
+  manager.stop();
+  EXPECT_FALSE(manager.running());
+}
+
+TEST_F(ControllerManager, FailedHardwareInitializationPreventsStartAndCanBeRetried)
+{
+  const auto plugin = config.hardware.plugin;
+  config.hardware.plugin.clear();
+  EXPECT_FALSE(manager.initialize(config, *model));
+  EXPECT_FALSE(manager.start());
+
+  config.hardware.plugin = plugin;
+  ASSERT_TRUE(manager.initialize(config, *model));
+  config.hardware.plugin = "test/MissingHardware";
+  EXPECT_FALSE(manager.initialize(config, *model));
+  EXPECT_FALSE(manager.start());
+
+  config.hardware.plugin = plugin;
+  ASSERT_TRUE(manager.initialize(config, *model));
+  ASSERT_TRUE(manager.start());
+  manager.stop();
+}
+
+TEST_F(ControllerManager, CanRestartWithDifferentEndEffectors)
+{
+  for(const std::string tool : { "unitree_g1", "none" })
+  {
+    SCOPED_TRACE(tool);
+    config.end_effector = tool;
+    model = robot_model_interface::RobotModelFactory::create(config);
+    ASSERT_TRUE(manager.initialize(config, *model));
+    ASSERT_TRUE(manager.start());
+    EXPECT_TRUE(manager.running());
+    manager.stop();
+  }
+}
+
+TEST_F(ControllerManager, LoadsInstalledConfigAndRestarts)
+{
+  EXPECT_FALSE(manager.running());
+  EXPECT_FALSE(manager.start());
+  ASSERT_TRUE(manager.initialize(config, *model));
+  ASSERT_TRUE(manager.start());
+  EXPECT_TRUE(manager.running());
+  EXPECT_FALSE(manager.start());
+  EXPECT_FALSE(manager.initialize(config, *model));
+  manager.stop();
+  EXPECT_FALSE(manager.running());
+  manager.stop();
+  ASSERT_TRUE(manager.start());
+  EXPECT_TRUE(manager.running());
+  manager.stop();
+}
+
+TEST_F(ControllerManager, CanReconfigureRateAfterStop)
+{
+  config.controller_manager.update_rate = 50.0;
+  ASSERT_TRUE(manager.initialize(config, *model));
+  ASSERT_TRUE(manager.start());
+  manager.stop();
+  config.controller_manager.update_rate = 250.0;
+  ASSERT_TRUE(manager.initialize(config, *model));
+  ASSERT_TRUE(manager.start());
+  EXPECT_TRUE(manager.running());
+  manager.stop();
+}
+
+TEST_F(ControllerManager, ContinuesRunningWhenSchedulerRejectsPriority)
+{
+  // Linux rejects FIFO priority 100 even when the process can request real-time scheduling.
+  config.controller_manager.thread_priority = 100;
+  ASSERT_TRUE(manager.initialize(config, *model));
+  ASSERT_TRUE(manager.start());
+  std::this_thread::sleep_for(std::chrono::milliseconds(10));
+  EXPECT_TRUE(manager.running());
+  manager.stop();
+  EXPECT_FALSE(manager.running());
+}
+
+TEST_F(ControllerManager, StartsWithOrWithoutRealtimePermissions)
+{
+  config.controller_manager.thread_priority = 1;
+  ASSERT_TRUE(manager.initialize(config, *model));
+  ASSERT_TRUE(manager.start());
+  std::this_thread::sleep_for(std::chrono::milliseconds(10));
+  EXPECT_TRUE(manager.running());
+  manager.stop();
+  config.controller_manager.thread_priority = 0;
+  ASSERT_TRUE(manager.initialize(config, *model));
+  ASSERT_TRUE(manager.start());
+  manager.stop();
+  EXPECT_FALSE(manager.running());
+}
+
+TEST_F(ControllerManager, StopsOnRosShutdown)
+{
+  ASSERT_TRUE(manager.initialize(config, *model));
+  ASSERT_TRUE(manager.start());
+  rclcpp::shutdown();
+  const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(2);
+  while(manager.running() && std::chrono::steady_clock::now() < deadline)
+  {
+    std::this_thread::sleep_for(std::chrono::milliseconds(1));
+  }
+  ASSERT_FALSE(manager.running());
+  manager.stop();
+  EXPECT_FALSE(manager.start());
+}
+
+TEST_F(ControllerManager, DestructionJoinsActiveThread)
+{
+  robot_controller_manager::RobotControllerManager local;
+  ASSERT_TRUE(local.initialize(config, *model));
+  ASSERT_TRUE(local.start());
+  ASSERT_TRUE(local.running());
+}
+}  // namespace

@@ -6,6 +6,7 @@
 #include <filesystem>
 #include <memory>
 #include <string>
+#include <vector>
 
 namespace robot_model_interface
 {
@@ -27,6 +28,8 @@ public:
   // Export a world-rooted URDF for consumers that understand floating joints.
   RobotDescription world_description() const;
   const urdf::Model& urdf_model() const { return *urdf_; }
+  // Shared hardware and feedback order, independent of backend joint indices.
+  const std::vector<std::string>& actuated_joint_names() const noexcept { return actuated_joint_names_; }
   static constexpr const char* world_frame = "world";
   static constexpr const char* base_joint = "world_joint";
   const std::string& base_link() const { return urdf_->getRoot()->name; }
@@ -44,6 +47,7 @@ protected:
 private:
   BaseType base_type_;
   RobotDescription description_;
+  std::vector<std::string> actuated_joint_names_;
 };
 
 class RobotModelFactory

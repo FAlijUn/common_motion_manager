@@ -1,0 +1,56 @@
+# RobotTaskManager 单任务服务
+
+`task_action_server` 提供 [ExecuteTask](../robot_task_msg/action/ExecuteTask.action) 接口，默认地址为 `/robot_task_manager/execute_task`。当前注册了 `home`。构造 `RobotTaskManager` 只加载配置和模型，模型预览不会启动硬件、控制循环或 Action Server。
+
+## 在 G1 仿真中运行
+
+下面的命令在 `control_framework` 容器内执行。示例使用 [固定基座配置](test/control.yaml) 模拟外部支撑。省略配置路径时使用已安装的 `robot_config.yaml`，其中默认基座为浮动。Home 需要外部支撑，不负责平衡控制、操作吊架或持续保持姿态。
+
+在第一个终端编译并启动服务端。
+
+```bash
+cd /workspace
+source /opt/ros/humble/setup.bash
+colcon build --packages-up-to robot_task_manager --cmake-args -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=ON
+source install/setup.bash
+ros2 run robot_task_manager task_action_server robot_motion_manager/robot_task_manager/test/control.yaml
+```
+
+在第二个终端提交任务。
+
+```bash
+cd /workspace
+source /opt/ros/humble/setup.bash
+source install/setup.bash
+ros2 action send_goal /robot_task_manager/execute_task robot_task_msg/action/ExecuteTask \
+  '{task_name: home, parameters: "{}"}' --feedback
+```
+
+看到 `Goal accepted` 后，在**发送目标的终端**按 Ctrl+C 可请求取消当前目标。等待 `CANCELED` 结果后再发送新目标。在服务端终端按 Ctrl+C 会关闭整个进程。
+
+`parameters` 为 JSON 对象字符串，空字符串和 `{}` 都会使用配置中的全部可用组。例如 `{"groups":["waist","left_arm","right_arm"]}` 只让腰部和双臂回位。选择部分关节组时，调用方需保证其他部位有支撑。
+
+## 调度与取消
+
+1. Action 回调在互斥锁保护下预留唯一槽位。任务线程未启动、任务名未知或已有任务占用槽位时，直接拒绝请求，不排队、不抢占。
+2. ROS 确认接收后，任务线程通过 `TaskFactory` 创建行为树。默认以 100 Hz 调用 `tick()`，每个周期最多发布一帧运动目标。参数错误以 `ABORTED` 返回，具体原因见 `message`。
+3. Action 的反馈定时器每 50 ms 取一次最新进度。`current_stage` 表示当前阶段，`elapsed_time` 以秒计。代码在锁外执行行为树、发布目标、发送反馈和结果。
+4. 取消只针对当前目标。任务尚未创建时可以直接取消。运行中的 Home 会停止行为树并提交所选组的清零指令。清零帧发布失败会返回失败。发布成功只表示控制通道已接收指令。
+5. 任务结束后销毁行为树，服务端取走结果并释放槽位。终态后不再刷新目标，后续保持需由其他控制逻辑接管。没有新指令时，控制器会按 `command_timeout` 清零。
+
+`result` 保存任务最后进入的阶段，未进入任何阶段时为空。`error_code` 的取值见下表。
+
+| 值 | 常量 | 含义 |
+| --- | --- | --- |
+| 0 | OK | 任务成功 |
+| 1 | CANCELED | 已完成取消处理 |
+| 2 | INVALID_PARAMETERS | 参数或分组无效 |
+| 3 | EXECUTION_FAILED | 行为树执行失败 |
+| 4 | CONTROL_STOPPED | 任务线程或控制循环已停止 |
+| 5 | PUBLISH_FAILED | 运动目标发布失败 |
+
+## 测试
+
+```bash
+colcon test --packages-select robot_meta_task robot_task_manager --return-code-on-test-failure --ctest-args --output-on-failure
+```

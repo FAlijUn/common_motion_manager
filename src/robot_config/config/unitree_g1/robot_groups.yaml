@@ -1,10 +1,41 @@
-# 任务使用组名，控制器实例名与 joint_command_controller_config.yaml 对应。
+# controller 是实例名，对应 joint_command_controller_config.yaml 中的配置。
+# plugin 是 pluginlib 注册名，多个实例可以共用一个插件。
 # optional 仅在装配后的模型中整组关节都不存在时允许跳过。
+# activate_on_start 为 true 时，加载成功后加入初始激活名单，省略时默认为 false。
 groups:
-  left_leg:   {type: joint, controller: left_leg_controller}
-  right_leg:  {type: joint, controller: right_leg_controller}
-  waist:      {type: joint, controller: waist_controller}
-  left_arm:   {type: joint, controller: left_arm_controller}
-  right_arm:  {type: joint, controller: right_arm_controller}
-  left_hand:  {type: joint, controller: left_hand_controller, optional: true}
-  right_hand: {type: joint, controller: right_hand_controller, optional: true}
+  left_leg:
+    controller: left_leg_controller
+    plugin: robot_controllers/JointCommandController
+    activate_on_start: true
+
+  right_leg:
+    controller: right_leg_controller
+    plugin: robot_controllers/JointCommandController
+    activate_on_start: true
+
+  waist:
+    controller: waist_controller
+    plugin: robot_controllers/JointCommandController
+    activate_on_start: true
+
+  left_arm:
+    controller: left_arm_controller
+    plugin: robot_controllers/JointCommandController
+    activate_on_start: true
+
+  right_arm:
+    controller: right_arm_controller
+    plugin: robot_controllers/JointCommandController
+    activate_on_start: true
+
+  left_hand:
+    controller: left_hand_controller
+    plugin: robot_controllers/JointCommandController
+    optional: true
+    activate_on_start: true
+
+  right_hand:
+    controller: right_hand_controller
+    plugin: robot_controllers/JointCommandController
+    optional: true
+    activate_on_start: true

@@ -3,6 +3,7 @@
 
 #include <gtest/gtest.h>
 
+#include <algorithm>
 #include <array>
 #include <stdexcept>
 
@@ -21,6 +22,19 @@ TEST(ModelLoading, SameBodyAndHandsForBothBackends)
       const auto& urdf = model->urdf_model();
       EXPECT_EQ(urdf.getRoot()->name, "base_link");
       EXPECT_EQ(model->dof(), tool == "unitree_g1" ? 43u : 29u);
+      const auto& names = model->actuated_joint_names();
+      EXPECT_EQ(&names, &model->actuated_joint_names());
+      ASSERT_EQ(names.size(), model->dof());
+      EXPECT_TRUE(std::is_sorted(names.begin(), names.end()));
+      EXPECT_EQ(std::adjacent_find(names.begin(), names.end()), names.end());
+      for(const auto& name : names)
+      {
+        const auto joint = urdf.getJoint(name);
+        ASSERT_NE(joint, nullptr) << name;
+        EXPECT_FALSE(joint->mimic) << name;
+        EXPECT_TRUE(joint->type == urdf::Joint::REVOLUTE || joint->type == urdf::Joint::CONTINUOUS ||
+                    joint->type == urdf::Joint::PRISMATIC) << name;
+      }
       EXPECT_EQ(urdf.links_.size(), tool == "none" ? 38u : tool == "unitree_g1" ? 54u : 40u);
       for(const std::string side : {"left", "right"})
       {
@@ -98,6 +112,9 @@ TEST(ModelLoading, WorldJointMatchesConfiguredBase)
       EXPECT_EQ(model->is_floating_base(), floating);
       EXPECT_EQ(model->base_dof(), floating ? 6u : 0u);
       EXPECT_EQ(model->joint_dof(), 43u);
+      const auto& names = model->actuated_joint_names();
+      EXPECT_EQ(names.size(), 43u);
+      EXPECT_EQ(std::find(names.begin(), names.end(), "world_joint"), names.end());
       EXPECT_EQ(model->total_dof(), floating ? 49u : 43u);
       urdf::Model world;
       ASSERT_TRUE(world.initString(model->world_description().urdf_xml));

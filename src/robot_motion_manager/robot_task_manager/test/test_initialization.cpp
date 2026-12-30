@@ -31,4 +31,12 @@ TEST(TaskManager, PropagatesConfigFailure)
 {
   EXPECT_THROW(RobotTaskManager("missing_robot_config.yaml"), std::runtime_error);
 }
+
+TEST(TaskManager, PreviewWorksWithoutARosContextButControlRequiresOne)
+{
+  RobotTaskManager manager(std::filesystem::path(__FILE__).parent_path() / "control.yaml");
+  EXPECT_FALSE(manager.initialize_control());
+  EXPECT_EQ(manager.model().dof(), 29u);
+  manager.shutdown_control();
+}
 }  // namespace

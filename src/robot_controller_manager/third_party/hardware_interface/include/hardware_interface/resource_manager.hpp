@@ -185,10 +185,14 @@ public:
    */
   void make_controller_reference_interfaces_unavailable(const std::string& controller_name);
 
+  /// Withdraw the whole group only if no reference is claimed. A failed attempt changes nothing.
+  bool try_make_controller_reference_interfaces_unavailable(const std::string& controller_name);
+
   /// Remove controllers reference interfaces from resource manager.
   /**
    * Remove reference interfaces from resource manager, i.e., resource storage.
    * The interfaces will be deleted from all internal maps and lists.
+   * Release all outstanding loans first. Removing a claimed interface throws std::runtime_error.
    *
    * \param[in] controller_name list of interface names that will be deleted from resource manager.
    */
@@ -434,7 +438,8 @@ private:
   // 命令接口的占用登记
   std::unordered_map<std::string, bool> claimed_command_interface_map_;
 
-  // 接口登记、占用记录和硬件资源的访问保护
+  // When multiple locks are needed, acquire them in this order:
+  // resources_lock_ -> resource_interfaces_lock_ -> claimed_command_interfaces_lock_.
   mutable std::recursive_mutex resource_interfaces_lock_;
   mutable std::recursive_mutex claimed_command_interfaces_lock_;
   mutable std::recursive_mutex resources_lock_;
