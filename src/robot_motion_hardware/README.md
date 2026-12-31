@@ -19,6 +19,44 @@ source install/setup.bash
 插件直接使用 [`robot_mujoco_model`](../robot_motion_core/robot_mujoco_model)。
 实时 Viewer 仅显示硬件发布的状态，构建硬件无需构建预览包或任务管理器。
 
+## 虚拟吊架 VirtualSupport
+
+[`VirtualSupport`](include/robot_mujoco_hardware/virtual_support.hpp) 是独立的 MuJoCo 物理组件，当前尚未接入
+`MujocoHardware` 的启动流程。它需要浮动基座。G1 的 `pelvis` 和 `base_link` 刚性相连，吊架控制浮动根的位姿。
+固定基座、未知连杆和可相对基座运动的连杆会在构造时被拒绝。
+
+在同一条仿真线程中使用组件，确保场景的生命周期覆盖吊架的生命周期。以下示例假定 `scene` 已加载浮动基座 G1。
+
+```cpp
+robot_motion_hardware::VirtualSupport support(scene);
+if(!support.enable())
+{
+  return false;
+}
+const double initial_height = support.height();
+if(!support.set_target_height(initial_height + 0.15))
+{
+  return false;
+}
+for(int i = 0; i < 1250; ++i)
+{
+  if(!support.update())
+  {
+    return false;
+  }
+  scene.step();
+}
+```
+
+- `enable()` 记录当前位置与朝向，重复调用保留已有目标。重置仿真前应先调用 `release()`，重置后再启用。
+- `set_target_height(z)` 设置世界坐标系中的绝对高度，单位为米。参考高度默认每秒最多变化 0.1 m。
+  `height()` 是实测高度，`reference_height()` 是当前参考高度，`target_height()` 是最终目标。
+- 每次物理步进前调用一次 `update()`。吊架用位置和姿态 PD 反馈及竖直重力补偿支撑机器人。
+  竖直力只能向上，合力和力矩默认分别限制在 900 N 和 150 N·m。实际高度会受负载和接触影响。
+- 吊架独占浮动关节的六个 `qfrc_applied` 槽位。平移力使用世界坐标，转动力矩使用基座局部坐标。
+  其他关节的驱动力矩与 `xfrc_applied` 保持独立。检测到非法状态时会清除支撑并返回 `false`，调用方应停止步进。
+- `release()` 立即清除支撑力和力矩，析构时也会释放。吊架不判断双脚接触或站立稳定性，悬空释放会使机器人下落。
+
 ## 通用硬件数据帧
 
 MuJoCo 和 CAN 驱动可以通过 C++17 头文件目标 `robot_motion_hardware::hardware_frames` 共享以下类型。

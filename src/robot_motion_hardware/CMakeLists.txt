@@ -34,7 +34,7 @@ target_include_directories(${PROJECT_NAME} PUBLIC
 target_link_libraries(${PROJECT_NAME} PUBLIC robot_config::robot_config robot_model_interface::robot_model_interface rclcpp::rclcpp
   PRIVATE tinyxml2::tinyxml2)
 
-add_library(mujoco_hardware SHARED src/mujoco_hardware.cpp src/mujoco_state_publisher.cpp)
+add_library(mujoco_hardware SHARED src/mujoco_hardware.cpp src/mujoco_state_publisher.cpp src/virtual_support.cpp)
 target_compile_features(mujoco_hardware PUBLIC cxx_std_20)
 target_include_directories(mujoco_hardware PUBLIC
   $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>
@@ -56,6 +56,9 @@ if(BUILD_TESTING)
   find_package(ament_cmake_gtest REQUIRED)
   ament_add_gtest(test_hardware_frames test/test_hardware_frames.cpp)
   target_link_libraries(test_hardware_frames hardware_frames robot_common::robot_common)
+
+  ament_add_gtest(test_virtual_support test/test_virtual_support.cpp)
+  target_link_libraries(test_virtual_support mujoco_hardware robot_mujoco_model::robot_mujoco_model)
 
   ament_add_gtest(test_mujoco_hardware test/test_mujoco_hardware.cpp)
   set_tests_properties(test_mujoco_hardware PROPERTIES ENVIRONMENT "ROS_LOCALHOST_ONLY=1;ROS_DOMAIN_ID=94")
