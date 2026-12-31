@@ -6,6 +6,8 @@ robot:
 
 hardware:
   plugin: robot_motion_hardware/MujocoHardware  # pluginlib 注册名
+  # IMU 安装坐标系，名称对应 URDF link。仅保留需要的项，省略或设为 [] 可禁用。
+  imu_frames: [imu_in_pelvis, imu_in_torso]
   power_on_delay: 2.0  # MuJoCo 上电前的无驱动力矩仿真时长，单位秒。设为 0 或省略时立即上电。
 
   virtual_support:

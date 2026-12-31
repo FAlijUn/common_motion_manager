@@ -44,6 +44,25 @@ TEST_F(ConfigFile, ReadsExplicitSelection)
   EXPECT_TRUE(config.hardware.plugin.empty());
 }
 
+TEST_F(ConfigFile, ReadsOrderedImuFramesAndRejectsInvalidNames)
+{
+  const std::string robot = "robot:\n  motion_backend: moveit\n  robot_body: unitree_g1\n";
+  const auto hardware = robot + "hardware:\n  plugin: robot_motion_hardware/MujocoHardware\n";
+  write(hardware);
+  EXPECT_TRUE(robot_config::ConfigLoad::load_robot_config(path).hardware.imu_frames.empty());
+  const auto prefix = hardware + "  imu_frames: ";
+  write(prefix + "[]");
+  EXPECT_TRUE(robot_config::ConfigLoad::load_robot_config(path).hardware.imu_frames.empty());
+  write(prefix + "[imu_in_torso, imu_in_pelvis]");
+  EXPECT_EQ(robot_config::ConfigLoad::load_robot_config(path).hardware.imu_frames,
+            (std::vector<std::string>{ "imu_in_torso", "imu_in_pelvis" }));
+  for(const auto* value : {"null", "imu", "{}", "['']", "['two names']", "[imu, imu]", "[null]"})
+  {
+    write(prefix + value);
+    EXPECT_THROW(robot_config::ConfigLoad::load_robot_config(path), std::invalid_argument) << value;
+  }
+}
+
 TEST_F(ConfigFile, ReadsHardwarePlugin)
 {
   const std::string robot = "robot: {motion_backend: moveit, robot_body: unitree_g1}\n";

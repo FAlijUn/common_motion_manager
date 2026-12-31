@@ -61,6 +61,24 @@ TEST_F(MujocoHardware, GeneratesDescriptionWithoutLoadingTheConfiguredPlugin)
   EXPECT_THROW(robot_motion_hardware::generate_hardware_description(*robot, {}), std::invalid_argument);
 }
 
+TEST_F(MujocoHardware, CreatesImusOnlyWhenInitializingHardware)
+{
+  auto config = mujoco_config;
+  config.imu_frames = { "imu_in_torso", "imu_in_pelvis" };
+  const auto robot = RobotModelFactory::create({ "moveit", "unitree_g1" });
+  const auto xml = robot_motion_hardware::generate_hardware_description(*robot, config);
+  auto systems = hw::parse_control_resources_from_urdf(xml);
+  ASSERT_EQ(systems.size(), 1u);
+  auto& info = systems.front();
+  EXPECT_EQ(info.hardware_parameters.at("imu_frames"), "imu_in_torso imu_in_pelvis");
+  robot_motion_hardware::MujocoHardware hardware;
+  ASSERT_EQ(hardware.on_init(info), hw::CallbackReturn::SUCCESS);
+
+  info.hardware_parameters["imu_frames"] = "missing_imu";
+  robot_motion_hardware::MujocoHardware invalid;
+  EXPECT_EQ(invalid.on_init(info), hw::CallbackReturn::ERROR);
+}
+
 template <typename Predicate>
 bool wait_for_state(hw::ResourceManager& hardware, Predicate ready)
 {

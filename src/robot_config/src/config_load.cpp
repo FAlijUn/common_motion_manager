@@ -92,6 +92,26 @@ HardwareConfig read_hardware(const YAML::Node& hardware, const std::string& file
     throw std::invalid_argument(file + ": expected a nonempty hardware.plugin");
   }
   HardwareConfig config{plugin.Scalar()};
+  if(const auto frames = hardware["imu_frames"])
+  {
+    if(!frames.IsSequence())
+    {
+      throw std::invalid_argument(file + ": hardware.imu_frames must be a list of URDF link names");
+    }
+    std::unordered_set<std::string> seen;
+    for(const auto& frame : frames)
+    {
+      if(!frame.IsScalar() || frame.Scalar().empty() || frame.Scalar().find_first_of(" \t\r\n") != std::string::npos)
+      {
+        throw std::invalid_argument(file + ": invalid link name in hardware.imu_frames");
+      }
+      if(!seen.insert(frame.Scalar()).second)
+      {
+        throw std::invalid_argument(file + ": duplicate IMU frame: " + frame.Scalar());
+      }
+      config.imu_frames.push_back(frame.Scalar());
+    }
+  }
   if(const auto delay = hardware["power_on_delay"])
   {
     config.power_on_delay = delay.as<double>(-1.0);

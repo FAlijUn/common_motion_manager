@@ -15,6 +15,7 @@
 #include <charconv>
 #include <cmath>
 #include <exception>
+#include <sstream>
 #include <unordered_set>
 
 namespace robot_motion_hardware
@@ -157,6 +158,15 @@ hardware_interface::CallbackReturn MujocoHardware::on_init(const hardware_interf
     {
       description.source_path = path->second;
     }
+    std::vector<std::string> imu_frames;
+    if(const auto frames = info.hardware_parameters.find("imu_frames"); frames != info.hardware_parameters.end())
+    {
+      std::istringstream input(frames->second);
+      for(std::string name; input >> name;)
+      {
+        imu_frames.push_back(name);
+      }
+    }
     if(const auto delay = info.hardware_parameters.find("power_on_delay"); delay != info.hardware_parameters.end())
     {
       power_on_delay_ = parse_number(delay->second, 0.0);
@@ -167,7 +177,7 @@ hardware_interface::CallbackReturn MujocoHardware::on_init(const hardware_interf
     }
     virtual_support_.reset();
     physics_substeps_ = 1;
-    scene_ = std::make_unique<robot_mujoco_model::MujocoModel>(description);
+    scene_ = std::make_unique<robot_mujoco_model::MujocoModel>(description, imu_frames);
     initialize_virtual_support(info);
     joints_.reserve(info.joints.size());
     std::unordered_set<std::string> names;
@@ -196,8 +206,8 @@ hardware_interface::CallbackReturn MujocoHardware::on_init(const hardware_interf
     mujoco_state.qvel.resize(scene_->model().nv);
     mujoco_state_buffer_.emplace(mujoco_state);
     state_publisher_ = std::make_unique<MujocoStatePublisher>(*mujoco_state_buffer_);
-    RCLCPP_INFO(logger_, "Loaded %zu joints with five command interfaces each, timestep=%.6f s", joints_.size(),
-                scene_->model().opt.timestep);
+    RCLCPP_INFO(logger_, "Loaded %zu joints with five command interfaces each, %zu IMUs, timestep=%.6f s",
+                joints_.size(), imu_frames.size(), scene_->model().opt.timestep);
     return hardware_interface::CallbackReturn::SUCCESS;
   }
   catch(const LoggedConfigError&)

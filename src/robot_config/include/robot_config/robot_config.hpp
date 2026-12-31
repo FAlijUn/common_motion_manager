@@ -3,6 +3,7 @@
 #include <map>
 #include <optional>
 #include <string>
+#include <vector>
 
 namespace robot_config
 {
@@ -57,6 +58,7 @@ struct HardwareConfig
   std::string plugin;
   double power_on_delay{0.0};  // Seconds of passive simulation before activation.
   VirtualSupportSettings virtual_support{};
+  std::vector<std::string> imu_frames;  // Ordered URDF link names.
 };
 
 struct RobotConfig

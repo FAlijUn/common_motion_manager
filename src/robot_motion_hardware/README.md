@@ -114,6 +114,21 @@ robot_common::TripleBuffer commands{ robot_motion_hardware::HardwareCommand(name
 反馈和指令各自维护递增的 `sequence`，初值为零。生产者在槽位外维护计数器，避免轮换槽位时重复编号。
 `stamp` 使用主机的 `std::chrono::steady_clock`，分别记录反馈采样或接收时刻、指令生成时刻，供本机判断数据时效。
 
+## MuJoCo 仿真 IMU
+
+在 [robot_config.yaml](../robot_config/config/robot_config.yaml) 的 `hardware` 下配置 IMU，顺序由列表决定。省略 `imu_frames` 或设为 `[]` 可关闭全部 IMU。
+
+```yaml
+hardware:
+  plugin: robot_motion_hardware/MujocoHardware
+  imu_frames: [imu_in_pelvis, imu_in_torso]
+```
+
+`MujocoHardware` 初始化时按 URDF 中的同名 link 放置传感器。每个坐标系生成三组原生读数，
+分别为 `<frame>_framequat`（相对世界的姿态真值，顺序为 w、x、y、z）、`<frame>_gyro`（局部角速度，rad/s）
+和 `<frame>_accelerometer`（局部比力，m/s²）。当前读数保留在 `mjData::sensordata` 中，尚未写入 `HardwareState::imus`。
+`model_preview` 和 `mujoco_viewer` 不创建这些传感器。
+
 ## MuJoCo 状态快照
 
 插件在配置复位和每个仿真周期结束后，将 [MujocoState](../robot_motion_core/robot_mujoco_interfaces/msg/MujocoState.msg)

@@ -79,9 +79,45 @@ std::string prepare_urdf(const robot_model_interface::RobotDescription& descript
   document.Print(&xml);
   return xml.CStr();
 }
+
+void add_imu(mjSpec* spec, const std::string& frame)
+{
+  auto* body = mjs_findBody(spec, frame.c_str());
+  if(frame.empty() || !body || body == mjs_findBody(spec, "world"))
+  {
+    throw std::invalid_argument("Unknown MuJoCo IMU link: " + frame);
+  }
+  if(mjs_findElement(spec, mjOBJ_SITE, frame.c_str()))
+  {
+    throw std::invalid_argument("Duplicate MuJoCo IMU site: " + frame);
+  }
+
+  // fusestatic=false preserves the URDF link transform. An identity site inherits it exactly once.
+  auto* site = mjs_addSite(body, nullptr);
+  if(!site || mjs_setName(site->element, frame.c_str()) != 0)
+  {
+    throw std::runtime_error("Cannot create MuJoCo IMU site: " + frame);
+  }
+  site->rgba[3] = 0.0f;
+  const auto add_sensor = [&](mjtSensor type, const char* suffix) {
+    const auto name = frame + suffix;
+    auto* sensor = mjs_addSensor(spec);
+    if(!sensor || mjs_setName(sensor->element, name.c_str()) != 0)
+    {
+      throw std::runtime_error("Cannot create MuJoCo sensor: " + name);
+    }
+    sensor->type = type;
+    sensor->objtype = mjOBJ_SITE;
+    mjs_setString(sensor->objname, frame.c_str());
+  };
+  add_sensor(mjSENS_FRAMEQUAT, "_framequat");
+  add_sensor(mjSENS_GYRO, "_gyro");
+  add_sensor(mjSENS_ACCELEROMETER, "_accelerometer");
+}
 }  // namespace
 
-MujocoModel::MujocoModel(const robot_model_interface::RobotDescription& description)
+MujocoModel::MujocoModel(const robot_model_interface::RobotDescription& description,
+                         const std::vector<std::string>& imu_frames)
 {
   const auto xml = prepare_urdf(description);
   char error[2048]{};
@@ -96,6 +132,10 @@ MujocoModel::MujocoModel(const robot_model_interface::RobotDescription& descript
   if(!world)
   {
     throw std::runtime_error("MuJoCo imported no world body");
+  }
+  for(const auto& frame : imu_frames)
+  {
+    add_imu(spec.get(), frame);
   }
   // G1 Rev 1.0 at q=0: the bottom of each foot sphere is at z=-0.79186375 m.
   auto* floor = mjs_addGeom(world, nullptr);

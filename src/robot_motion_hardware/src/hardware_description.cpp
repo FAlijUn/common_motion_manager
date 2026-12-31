@@ -64,6 +64,20 @@ std::string generate_hardware_description(const robot_model_interface::RobotMode
       parameter("virtual_support.max_torque", *support.max_torque);
     }
   }
+  // ResourceManager passes the assembled URDF and hardware parameters to the plugin.
+  if(!config.imu_frames.empty())
+  {
+    std::string frames;
+    for(const auto& name : config.imu_frames)
+    {
+      if(!frames.empty())
+      {
+        frames += ' ';
+      }
+      frames += name;
+    }
+    parameter("imu_frames", frames.c_str());
+  }
   if(!description.source_path.empty())
   {
     parameter("source_path", description.source_path.c_str());
