@@ -1,6 +1,5 @@
 #pragma once
 
-#include <sensor_msgs/msg/imu.hpp>
 #include <sensor_msgs/msg/joint_state.hpp>
 
 #include <algorithm>
@@ -23,26 +22,14 @@ struct StateFrame
     joints.effort.resize(joint_count);
   }
 
-  StateFrame(const std::vector<std::string>& joint_names, const std::vector<std::string>& imu_frames)
-    : StateFrame(joint_names.size())
+  explicit StateFrame(const std::vector<std::string>& joint_names) : StateFrame(joint_names.size())
   {
     joints.name = joint_names;
-    imus.resize(imu_frames.size());
-    for(std::size_t i = 0; i < imus.size(); ++i)
-    {
-      auto& imu = imus[i];
-      imu.header.frame_id = imu_frames[i];
-      // A configured sensor has no measurements until its producer supplies them.
-      imu.orientation_covariance[0] = -1.0;
-      imu.angular_velocity_covariance[0] = -1.0;
-      imu.linear_acceleration_covariance[0] = -1.0;
-    }
   }
 
   std::uint64_t sequence{};
   std::chrono::steady_clock::time_point stamp{};
   sensor_msgs::msg::JointState joints;
-  std::vector<sensor_msgs::msg::Imu> imus;
 
   bool valid_joint(std::size_t i) const noexcept
   {
@@ -60,18 +47,11 @@ struct StateFrame
   bool copy_values_from(const StateFrame& source) noexcept
   {
     const auto count = joints.position.size();
-    if(!has_joint_count(count) || !source.has_joint_count(count) || imus.size() != source.imus.size() ||
+    if(!has_joint_count(count) || !source.has_joint_count(count) ||
        joints.header.frame_id != source.joints.header.frame_id ||
        (!joints.name.empty() && !source.joints.name.empty() && joints.name != source.joints.name))
     {
       return false;
-    }
-    for(std::size_t i = 0; i < imus.size(); ++i)
-    {
-      if(imus[i].header.frame_id != source.imus[i].header.frame_id)
-      {
-        return false;
-      }
     }
     sequence = source.sequence;
     stamp = source.stamp;
@@ -79,18 +59,6 @@ struct StateFrame
     std::copy(source.joints.position.begin(), source.joints.position.end(), joints.position.begin());
     std::copy(source.joints.velocity.begin(), source.joints.velocity.end(), joints.velocity.begin());
     std::copy(source.joints.effort.begin(), source.joints.effort.end(), joints.effort.begin());
-    for(std::size_t i = 0; i < imus.size(); ++i)
-    {
-      const auto& sample = source.imus[i];
-      auto& imu = imus[i];
-      imu.header.stamp = sample.header.stamp;
-      imu.orientation = sample.orientation;
-      imu.angular_velocity = sample.angular_velocity;
-      imu.linear_acceleration = sample.linear_acceleration;
-      imu.orientation_covariance = sample.orientation_covariance;
-      imu.angular_velocity_covariance = sample.angular_velocity_covariance;
-      imu.linear_acceleration_covariance = sample.linear_acceleration_covariance;
-    }
     return true;
   }
 };

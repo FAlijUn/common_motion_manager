@@ -26,6 +26,7 @@ class Model;
 
 namespace robot_motion_hardware
 {
+class ImuPublisher;
 class MujocoSimulationInterface;
 class MujocoStatePublisher;
 class VirtualSupport;
@@ -51,9 +52,6 @@ public:
                                                               const std::vector<std::string>& stop_interfaces) override;
   hardware_interface::return_type read(const rclcpp::Time& time, const rclcpp::Duration& period) override;
   hardware_interface::return_type write(const rclcpp::Time& time, const rclcpp::Duration& period) override;
-
-  // Host thread only. The next read or lifecycle transition may update this snapshot.
-  const HardwareState& hardware_state() const noexcept { return state_; }
 
   // The publisher owns the read slot whenever the simulation thread is running.
   // Consume the frame before the next acquisition or activation.
@@ -98,6 +96,7 @@ private:
   bool physics_step(const HardwareCommand& frame);
   void update_hold(const HardwareCommand& frame);
   bool publish_state();
+  void publish_imus();
   void publish_mujoco_state();
   bool receive_state();
   void publish_command();
@@ -112,7 +111,10 @@ private:
   double initial_lift_height_{};
   int physics_substeps_{ 1 };
   std::vector<Joint> joints_;
+  double imu_phase_{};
+  double imu_phase_step_{};
   std::vector<ImuOffsets> imu_offsets_;
+  std::unique_ptr<ImuPublisher> imu_publisher_;
   std::vector<double> hold_acceleration_;
   std::vector<double> hold_torque_;
 

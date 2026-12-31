@@ -9,7 +9,7 @@ namespace
 class Channels final : public robot_common::RobotStateReader, public robot_common::MotionTargetPublisher
 {
 public:
-  Channels() : RobotStateReader({ "wrist", "knee", "elbow" }, { "imu_in_pelvis" })
+  Channels() : RobotStateReader({ "wrist", "knee", "elbow" })
   {
   }
 
@@ -56,21 +56,17 @@ protected:
   robot_meta_task::JointGroupTarget leg{ "leg", { { "knee", 0.7 } } };
 };
 
-TEST_F(JointMotionTest, TaskResourcesCachesImuFeedbackAlongsideJoints)
+TEST_F(JointMotionTest, TaskResourcesCachesJointFeedbackUntilTheNextFrame)
 {
-  auto& imu = channels->frame.imus.at(0);
-  imu.linear_acceleration.z = 9.81;
-  imu.linear_acceleration_covariance[0] = 0.0;
+  channels->frame.joints.position[0] = 0.3;
   channels->pending = true;
   const auto* state = resources.read_state();
   ASSERT_NE(state, nullptr);
-  ASSERT_EQ(state->imus.size(), 1u);
-  EXPECT_EQ(state->imus[0].header.frame_id, "imu_in_pelvis");
   EXPECT_EQ(state->joints.name, channels->joint_names());
-  imu.linear_acceleration.z = 8.0;
-  EXPECT_DOUBLE_EQ(resources.read_state()->imus[0].linear_acceleration.z, 9.81);
+  channels->frame.joints.position[0] = 0.8;
+  EXPECT_DOUBLE_EQ(resources.read_state()->joints.position[0], 0.3);
   channels->pending = true;
-  EXPECT_DOUBLE_EQ(resources.read_state()->imus[0].linear_acceleration.z, 8.0);
+  EXPECT_DOUBLE_EQ(resources.read_state()->joints.position[0], 0.8);
 }
 
 TEST_F(JointMotionTest, CapturesAndChecksInCommandOrderAgainstCachedWholeRobotFeedback)

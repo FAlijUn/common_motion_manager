@@ -3,6 +3,7 @@
 #include <robot_mujoco_hardware/mujoco_state_publisher.hpp>
 #include <robot_mujoco_hardware/virtual_support.hpp>
 #include <robot_motion_hardware/hardware_error.hpp>
+#include <robot_motion_hardware/imu_publisher.hpp>
 
 #include <hardware_interface/types/hardware_interface_type_values.hpp>
 #include <pluginlib/class_list_macros.hpp>
@@ -221,7 +222,18 @@ hardware_interface::CallbackReturn MujocoHardware::on_init(const hardware_interf
     {
       joint_names.push_back(joint.name);
     }
-    state_ = HardwareState(joint_names, imu_frames);
+    state_ = HardwareState(joint_names);
+    if(!imu_frames.empty())
+    {
+      const auto rate = info.hardware_parameters.find("imu_rate");
+      const double hz = rate == info.hardware_parameters.end() ? 200.0 : parse_number(rate->second, 0.0);
+      imu_phase_step_ = hz * scene_->model().opt.timestep;
+      if(imu_phase_step_ <= 0.0 || imu_phase_step_ * physics_substeps_ > 1.0)
+      {
+        throw_config_error("MuJoCo imu_rate must be positive and at most the simulation frame rate");
+      }
+      imu_publisher_ = std::make_unique<ImuPublisher>(imu_frames);
+    }
     command_ = HardwareCommand(joints_.size());
     submitted_ = HardwareCommand(joints_.size());
     state_buffer_.emplace(state_);
@@ -286,6 +298,7 @@ hardware_interface::CallbackReturn MujocoHardware::on_configure(const rclcpp_lif
 {
   stop();
   scene_->reset();
+  imu_phase_ = 0.0;
   if(virtual_support_ && (!virtual_support_->enable() ||
                           !virtual_support_->set_target_height(virtual_support_->height() + initial_lift_height_)))
   {
@@ -375,6 +388,10 @@ hardware_interface::CallbackReturn MujocoHardware::start_simulation()
     {
       simulation_interface_ = std::make_unique<MujocoSimulationInterface>();
     }
+    if(imu_publisher_)
+    {
+      imu_publisher_->start();
+    }
     simulation_thread_ = std::jthread([this](std::stop_token token) { run(token); });
     state_publisher_->start();
     return hardware_interface::CallbackReturn::SUCCESS;
@@ -398,6 +415,7 @@ hardware_interface::CallbackReturn MujocoHardware::on_shutdown(const rclcpp_life
   const auto result = stop();
   virtual_support_.reset();
   state_publisher_.reset();
+  imu_publisher_.reset();
   return result;
 }
 
@@ -583,11 +601,16 @@ bool MujocoHardware::step()
     {
       return false;
     }
-  }
-  if(!imu_offsets_.empty())
-  {
-    // mj_step samples before integration. Refresh once at the final joint state of this frame.
-    mj_forward(&scene_->model(), &scene_->data());
+    // Preserve the fractional period when the IMU rate does not divide the physics rate.
+    if(imu_publisher_)
+    {
+      imu_phase_ += imu_phase_step_;
+      if(imu_phase_ >= 1.0 - 1e-12)
+      {
+        imu_phase_ -= 1.0;
+        publish_imus();
+      }
+    }
   }
   return true;
 }
@@ -631,6 +654,43 @@ bool MujocoHardware::physics_step(const HardwareCommand& frame)
   return true;
 }
 
+void MujocoHardware::publish_imus()
+{
+  auto& data = scene_->data();
+  // mj_step samples before integration. Refresh at this IMU sample time.
+  mj_forward(&scene_->model(), &data);
+  const rclcpp::Time stamp(std::llround(data.time * 1e9));
+  auto samples = imu_publisher_->write_buffer();
+  for(std::size_t i = 0; i < imu_offsets_.size(); ++i)
+  {
+    const auto& offsets = imu_offsets_[i];
+    const auto* q = data.sensordata + offsets.orientation;
+    const auto* gyro = data.sensordata + offsets.angular_velocity;
+    const auto* accel = data.sensordata + offsets.linear_acceleration;
+    auto& imu = samples[i];
+    const auto finite = [](double value) { return std::isfinite(value); };
+    if(!std::all_of(q, q + 4, finite) || !std::all_of(gyro, gyro + 3, finite) ||
+       !std::all_of(accel, accel + 3, finite))
+    {
+      RCLCPP_ERROR_ONCE(logger_, "Dropping non-finite IMU sample for %s", imu.header.frame_id.c_str());
+      return;
+    }
+    imu.header.stamp = stamp;
+    // MuJoCo framequat is w, x, y, z. Gyro and specific force are already in the site frame.
+    imu.orientation.w = q[0];
+    imu.orientation.x = q[1];
+    imu.orientation.y = q[2];
+    imu.orientation.z = q[3];
+    imu.angular_velocity.x = gyro[0];
+    imu.angular_velocity.y = gyro[1];
+    imu.angular_velocity.z = gyro[2];
+    imu.linear_acceleration.x = accel[0];
+    imu.linear_acceleration.y = accel[1];
+    imu.linear_acceleration.z = accel[2];
+  }
+  imu_publisher_->publish();
+}
+
 bool MujocoHardware::publish_state()
 {
   const auto& data = scene_->data();
@@ -648,37 +708,6 @@ bool MujocoHardware::publish_state()
     }
   }
   frame.joints.header.stamp = rclcpp::Time(std::llround(data.time * 1e9));
-  for(std::size_t i = 0; i < imu_offsets_.size(); ++i)
-  {
-    const auto& offsets = imu_offsets_[i];
-    const auto* q = data.sensordata + offsets.orientation;
-    const auto* gyro = data.sensordata + offsets.angular_velocity;
-    const auto* accel = data.sensordata + offsets.linear_acceleration;
-    auto& imu = frame.imus[i];
-    const auto finite = [](double value) { return std::isfinite(value); };
-    if(!std::all_of(q, q + 4, finite) || !std::all_of(gyro, gyro + 3, finite) ||
-       !std::all_of(accel, accel + 3, finite))
-    {
-      RCLCPP_ERROR(logger_, "Non-finite IMU state for %s", imu.header.frame_id.c_str());
-      return false;
-    }
-    imu.header.stamp = frame.joints.header.stamp;
-    // MuJoCo framequat is w, x, y, z. Gyro and specific force are already in the site frame.
-    imu.orientation.w = q[0];
-    imu.orientation.x = q[1];
-    imu.orientation.y = q[2];
-    imu.orientation.z = q[3];
-    imu.angular_velocity.x = gyro[0];
-    imu.angular_velocity.y = gyro[1];
-    imu.angular_velocity.z = gyro[2];
-    imu.linear_acceleration.x = accel[0];
-    imu.linear_acceleration.y = accel[1];
-    imu.linear_acceleration.z = accel[2];
-    // The measurements are available, with unknown covariance.
-    imu.orientation_covariance[0] = 0.0;
-    imu.angular_velocity_covariance[0] = 0.0;
-    imu.linear_acceleration_covariance[0] = 0.0;
-  }
   frame.sequence = ++state_sequence_;
   frame.stamp = std::chrono::steady_clock::now();
   state_buffer_->publish();
@@ -720,6 +749,10 @@ hardware_interface::CallbackReturn MujocoHardware::stop(bool release_support)
     state_publisher_->stop();
     simulation_thread_.join();
     receive_state();
+  }
+  if(imu_publisher_)
+  {
+    imu_publisher_->stop();
   }
   simulation_interface_.reset();
   if(virtual_support_ && release_support)

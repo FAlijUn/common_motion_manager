@@ -59,6 +59,7 @@ struct HardwareConfig
   double power_on_delay{0.0};  // Seconds of passive simulation before activation.
   VirtualSupportSettings virtual_support{};
   std::vector<std::string> imu_frames;  // Ordered URDF link names.
+  double imu_rate{200.0};  // Hz
 };
 
 struct RobotConfig

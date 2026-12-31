@@ -77,6 +77,7 @@ std::string generate_hardware_description(const robot_model_interface::RobotMode
       frames += name;
     }
     parameter("imu_frames", frames.c_str());
+    parameter("imu_rate", config.imu_rate);
   }
   if(!description.source_path.empty())
   {

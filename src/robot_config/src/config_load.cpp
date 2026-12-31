@@ -112,6 +112,14 @@ HardwareConfig read_hardware(const YAML::Node& hardware, const std::string& file
       config.imu_frames.push_back(frame.Scalar());
     }
   }
+  if(const auto rate = hardware["imu_rate"])
+  {
+    config.imu_rate = rate.as<double>(0.0);
+    if(!std::isfinite(config.imu_rate) || config.imu_rate <= 0.0)
+    {
+      throw std::invalid_argument(file + ": hardware.imu_rate must be finite and positive");
+    }
+  }
   if(const auto delay = hardware["power_on_delay"])
   {
     config.power_on_delay = delay.as<double>(-1.0);

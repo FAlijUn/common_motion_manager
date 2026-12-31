@@ -50,6 +50,14 @@ TEST_F(ConfigFile, ReadsOrderedImuFramesAndRejectsInvalidNames)
   const auto hardware = robot + "hardware:\n  plugin: robot_motion_hardware/MujocoHardware\n";
   write(hardware);
   EXPECT_TRUE(robot_config::ConfigLoad::load_robot_config(path).hardware.imu_frames.empty());
+  EXPECT_DOUBLE_EQ(robot_config::ConfigLoad::load_robot_config(path).hardware.imu_rate, 200.0);
+  write(hardware + "  imu_rate: 100");
+  EXPECT_DOUBLE_EQ(robot_config::ConfigLoad::load_robot_config(path).hardware.imu_rate, 100.0);
+  for(const auto* value : {"0", "-1", ".nan", ".inf", "bad"})
+  {
+    write(hardware + "  imu_rate: " + value);
+    EXPECT_THROW(robot_config::ConfigLoad::load_robot_config(path), std::invalid_argument) << value;
+  }
   const auto prefix = hardware + "  imu_frames: ";
   write(prefix + "[]");
   EXPECT_TRUE(robot_config::ConfigLoad::load_robot_config(path).hardware.imu_frames.empty());

@@ -20,7 +20,6 @@ TEST(HardwareFrames, InitializesEachJointAndBothFrameHeaders)
     EXPECT_EQ(state.stamp, std::chrono::steady_clock::time_point{});
     EXPECT_EQ(command.stamp, std::chrono::steady_clock::time_point{});
     ASSERT_TRUE(state.has_joint_count(count));
-    EXPECT_TRUE(state.imus.empty());
     ASSERT_EQ(command.joints.size(), count);
     for(std::size_t i = 0; i < count; ++i)
     {
@@ -54,31 +53,28 @@ TEST(HardwareFrames, ChecksFeedbackAndReusesJointCommandValidation)
   EXPECT_FALSE(command.joints[0].valid());
 }
 
-TEST(HardwareFrames, PreservesExportedAddressesWhenCopyingJointAndImuFeedback)
+TEST(HardwareFrames, PreservesExportedAddressesWhenCopyingJointFeedback)
 {
-  robot_motion_hardware::HardwareState state({ "hip", "knee" }, { "imu_in_pelvis", "imu_in_torso" });
+  robot_motion_hardware::HardwareState state({ "hip", "knee" });
   robot_common::TripleBuffer feedback(state);
   const auto* position = state.joints.position.data();
   const auto* velocity = state.joints.velocity.data();
   const auto* effort = state.joints.effort.data();
-  const auto* imus = state.imus.data();
   for(int i = 1; i <= 10; ++i)
   {
     auto& frame = feedback.write_buffer();
     frame.joints.position[1] = i;
-    frame.imus[0].angular_velocity_covariance[0] = 0.0;
-    frame.imus[0].angular_velocity.y = -i;
-    frame.imus[1].header.stamp.sec = i;
+    frame.joints.velocity[1] = -i;
+    frame.joints.header.stamp.sec = i;
     feedback.publish();
     ASSERT_TRUE(feedback.try_acquire());
     ASSERT_TRUE(state.copy_values_from(feedback.read_buffer()));
     ASSERT_EQ(state.joints.position.data(), position);
     ASSERT_EQ(state.joints.velocity.data(), velocity);
     ASSERT_EQ(state.joints.effort.data(), effort);
-    ASSERT_EQ(state.imus.data(), imus);
     EXPECT_DOUBLE_EQ(position[1], i);
-    EXPECT_DOUBLE_EQ(imus[0].angular_velocity.y, -i);
-    EXPECT_EQ(imus[1].header.stamp.sec, i);
+    EXPECT_DOUBLE_EQ(velocity[1], -i);
+    EXPECT_EQ(state.joints.header.stamp.sec, i);
   }
   auto reordered = state;
   std::swap(reordered.joints.name[0], reordered.joints.name[1]);

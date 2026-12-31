@@ -11,8 +11,7 @@ struct HardwareState : robot_common::StateFrame
   {
   }
 
-  explicit HardwareState(const std::vector<std::string>& names, const std::vector<std::string>& imu_frames = {})
-    : StateFrame(names, imu_frames)
+  explicit HardwareState(const std::vector<std::string>& names) : StateFrame(names)
   {
   }
 };

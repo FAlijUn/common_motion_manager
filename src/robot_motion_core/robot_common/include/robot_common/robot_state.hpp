@@ -11,8 +11,7 @@ struct RobotState : StateFrame
   {
   }
 
-  explicit RobotState(const std::vector<std::string>& names, const std::vector<std::string>& imu_frames = {})
-    : StateFrame(names, imu_frames)
+  explicit RobotState(const std::vector<std::string>& names) : StateFrame(names)
   {
   }
 

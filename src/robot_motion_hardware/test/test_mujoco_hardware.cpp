@@ -1,4 +1,5 @@
 #include <robot_motion_hardware/hardware_description.hpp>
+#include <robot_motion_hardware/imu_publisher.hpp>
 #include <robot_mujoco_hardware/mujoco_hardware.hpp>
 #include <robot_mujoco_hardware/mujoco_simulation_interface.hpp>
 #include <robot_mujoco_hardware/mujoco_state_publisher.hpp>
@@ -16,7 +17,6 @@
 #include <algorithm>
 #include <chrono>
 #include <cmath>
-#include <initializer_list>
 #include <limits>
 #include <thread>
 
@@ -72,15 +72,66 @@ TEST_F(MujocoHardware, CreatesImusOnlyWhenInitializingHardware)
   ASSERT_EQ(systems.size(), 1u);
   auto& info = systems.front();
   EXPECT_EQ(info.hardware_parameters.at("imu_frames"), "imu_in_torso imu_in_pelvis");
+  EXPECT_DOUBLE_EQ(std::stod(info.hardware_parameters.at("imu_rate")), 200.0);
   robot_motion_hardware::MujocoHardware hardware;
   ASSERT_EQ(hardware.on_init(info), hw::CallbackReturn::SUCCESS);
 
+  info.hardware_parameters["imu_rate"] = "501";
+  robot_motion_hardware::MujocoHardware too_fast;
+  EXPECT_EQ(too_fast.on_init(info), hw::CallbackReturn::ERROR);
+  info.hardware_parameters.erase("imu_rate");
   info.hardware_parameters["imu_frames"] = "missing_imu";
   robot_motion_hardware::MujocoHardware invalid;
   EXPECT_EQ(invalid.on_init(info), hw::CallbackReturn::ERROR);
 }
 
-TEST_F(MujocoHardware, SamplesImusAndJointsAtTheSameSimulationTime)
+bool take_imu(rclcpp::Subscription<sensor_msgs::msg::Imu>& subscription, sensor_msgs::msg::Imu& sample)
+{
+  rclcpp::MessageInfo info;
+  const auto deadline = std::chrono::steady_clock::now() + 2s;
+  do
+  {
+    if(subscription.take(sample, info))
+    {
+      return true;
+    }
+    std::this_thread::sleep_for(1ms);
+  } while(std::chrono::steady_clock::now() < deadline);
+  return false;
+}
+
+TEST_F(MujocoHardware, IndependentImuPublisherWaitsForFreshMeasurements)
+{
+  robot_motion_hardware::ImuPublisher publisher({ "test_sensor" });
+  publisher.start();
+  rclcpp::Node node("imu_receiver");
+  auto sub = node.create_subscription<sensor_msgs::msg::Imu>(
+      "/imu/test_sensor/data", rclcpp::SensorDataQoS().keep_last(1), [](const sensor_msgs::msg::Imu&) {});
+  const auto deadline = std::chrono::steady_clock::now() + 2s;
+  while(sub->get_publisher_count() == 0 && std::chrono::steady_clock::now() < deadline)
+  {
+    std::this_thread::sleep_for(5ms);
+  }
+  ASSERT_EQ(sub->get_publisher_count(), 1u);
+  for(int i = 1; i <= 4; ++i)
+  {
+    auto& sample = publisher.write_buffer().front();
+    sample.header.stamp.sec = i;
+    sample.angular_velocity.y = i * 0.5;
+    publisher.publish();
+    sensor_msgs::msg::Imu received;
+    ASSERT_TRUE(take_imu(*sub, received));
+    EXPECT_EQ(received.header.frame_id, "test_sensor");
+    EXPECT_EQ(received.header.stamp.sec, i);
+    EXPECT_DOUBLE_EQ(received.angular_velocity.y, i * 0.5);
+    std::this_thread::sleep_for(10ms);
+    rclcpp::MessageInfo info;
+    EXPECT_FALSE(sub->take(received, info));
+  }
+  publisher.stop();
+}
+
+TEST_F(MujocoHardware, PublishesSeparateImuTopicsWithoutControlReads)
 {
   auto config = mujoco_config;
   config.imu_frames = { "imu_in_torso", "imu_in_pelvis" };
@@ -90,80 +141,68 @@ TEST_F(MujocoHardware, SamplesImusAndJointsAtTheSameSimulationTime)
   ASSERT_EQ(systems.size(), 1u);
   robot_motion_hardware::MujocoHardware hardware;
   ASSERT_EQ(hardware.on_init(systems.front()), hw::CallbackReturn::SUCCESS);
-  const auto& state = hardware.hardware_state();
-  ASSERT_EQ(state.imus.size(), 2u);
-  const auto* storage = state.imus.data();
-  EXPECT_EQ(state.imus[0].orientation_covariance[0], -1.0);
-  const rclcpp_lifecycle::State previous;
-  ASSERT_EQ(hardware.on_configure(previous), hw::CallbackReturn::SUCCESS);
-  EXPECT_EQ(state.imus[0].header.frame_id, "imu_in_torso");
-  EXPECT_EQ(state.imus[1].header.frame_id, "imu_in_pelvis");
-  EXPECT_DOUBLE_EQ(state.imus[1].orientation.w, 1.0);
-  EXPECT_NEAR(state.imus[1].linear_acceleration.z, 9.81, 1e-8);
-  EXPECT_EQ(rclcpp::Time(state.joints.header.stamp).nanoseconds(), 0);
-
+  EXPECT_EQ(hardware.export_state_interfaces().size(), 3 * robot->joint_dof());
+  rclcpp::Node node("imu_test_receiver");
+  const auto subscribe = [&](const std::string& frame) {
+    return node.create_subscription<sensor_msgs::msg::Imu>(
+        "/imu/" + frame + "/data", rclcpp::SensorDataQoS().keep_last(1), [](const sensor_msgs::msg::Imu&) {});
+  };
+  auto torso = subscribe("imu_in_torso");
+  auto pelvis = subscribe("imu_in_pelvis");
   auto commands = hardware.export_command_interfaces();
   const auto yaw = std::find_if(commands.begin(), commands.end(), [](const auto& command) {
     return command.get_name() == "waist_yaw_joint/effort";
   });
   ASSERT_NE(yaw, commands.end());
+  const rclcpp_lifecycle::State previous;
+  ASSERT_EQ(hardware.on_configure(previous), hw::CallbackReturn::SUCCESS);
   ASSERT_EQ(hardware.on_activate(previous), hw::CallbackReturn::SUCCESS);
+  sensor_msgs::msg::Imu base;
+  sensor_msgs::msg::Imu upper;
+  ASSERT_TRUE(take_imu(*pelvis, base));
+  ASSERT_TRUE(take_imu(*torso, upper));
+  EXPECT_EQ(base.header.frame_id, "imu_in_pelvis");
+  EXPECT_EQ(upper.header.frame_id, "imu_in_torso");
+  EXPECT_NEAR(base.orientation.w, 1.0, 1e-10);
+  EXPECT_NEAR(base.linear_acceleration.z, 9.81, 1e-8);
+  EXPECT_EQ(base.orientation_covariance[0], 0.0);
+  EXPECT_EQ(base.angular_velocity_covariance[0], 0.0);
+  EXPECT_EQ(base.linear_acceleration_covariance[0], 0.0);
+  // With 2 ms physics steps the first available sample at each 5 ms deadline
+  // falls at 6, 10, 16, 20, ... ms. Dropped best-effort messages may skip deadlines.
+  auto initial = rclcpp::Time(upper.header.stamp);
+  for(int i = 0; i < 12; ++i)
+  {
+    ASSERT_TRUE(take_imu(*torso, upper));
+    const auto stamp = rclcpp::Time(upper.header.stamp);
+    EXPECT_GT(stamp, initial);
+    const auto remainder = stamp.nanoseconds() % 10000000;
+    EXPECT_TRUE(remainder == 0 || remainder == 6000000) << stamp.nanoseconds();
+    initial = stamp;
+  }
   yaw->set_value(2.0);
   ASSERT_EQ(hardware.write(start, period), hw::return_type::OK);
   const auto deadline = std::chrono::steady_clock::now() + 1s;
-  while(std::chrono::steady_clock::now() < deadline && std::abs(state.imus[0].angular_velocity.z) < 0.05)
+  do
   {
-    std::this_thread::sleep_for(2ms);
-    ASSERT_EQ(hardware.read(start, period), hw::return_type::OK);
-  }
-  ASSERT_GT(std::abs(state.imus[0].angular_velocity.z), 0.04);
-  EXPECT_NEAR(state.imus[1].angular_velocity.z, 0.0, 1e-10);
-  EXPECT_EQ(state.imus.data(), storage);
-  ASSERT_GT(rclcpp::Time(state.joints.header.stamp).nanoseconds(), 0);
-
-  // Recompute the measurements independently from the exact joints and forces returned by read().
-  robot_mujoco_model::MujocoModel reference(robot->world_description(), config.imu_frames);
-  const auto& model = reference.model();
-  auto& data = reference.data();
-  for(std::size_t i = 0; i < state.joints.name.size(); ++i)
-  {
-    const int id = mj_name2id(&model, mjOBJ_JOINT, state.joints.name[i].c_str());
-    ASSERT_GE(id, 0);
-    data.qpos[model.jnt_qposadr[id]] = state.joints.position[i];
-    data.qvel[model.jnt_dofadr[id]] = state.joints.velocity[i];
-    data.qfrc_applied[model.jnt_dofadr[id]] = state.joints.effort[i];
-  }
-  mj_forward(&model, &data);
-  for(const auto& imu : state.imus)
-  {
-    SCOPED_TRACE(imu.header.frame_id);
-    EXPECT_EQ(imu.header.stamp, state.joints.header.stamp);
-    EXPECT_EQ(imu.orientation_covariance[0], 0.0);
-    EXPECT_EQ(imu.angular_velocity_covariance[0], 0.0);
-    EXPECT_EQ(imu.linear_acceleration_covariance[0], 0.0);
-    const auto check = [&](const char* suffix, std::initializer_list<double> values) {
-      const auto name = imu.header.frame_id + suffix;
-      const int id = mj_name2id(&model, mjOBJ_SENSOR, name.c_str());
-      ASSERT_GE(id, 0);
-      int offset = model.sensor_adr[id];
-      for(const auto value : values)
-      {
-        EXPECT_NEAR(value, data.sensordata[offset], 1e-7) << name;
-        ++offset;
-      }
-    };
-    const auto& q = imu.orientation;
-    const auto& v = imu.angular_velocity;
-    const auto& a = imu.linear_acceleration;
-    check("_framequat", { q.w, q.x, q.y, q.z });
-    check("_gyro", { v.x, v.y, v.z });
-    check("_accelerometer", { a.x, a.y, a.z });
-  }
+    ASSERT_TRUE(take_imu(*torso, upper));
+  } while(std::abs(upper.angular_velocity.z) < 0.05 && std::chrono::steady_clock::now() < deadline);
+  EXPECT_GT(upper.angular_velocity.z, 0.04);
+  EXPECT_GT(upper.orientation.z, 0.0);
+  EXPECT_GT(rclcpp::Time(upper.header.stamp), initial);
+  ASSERT_TRUE(take_imu(*pelvis, base));
+  EXPECT_NEAR(base.angular_velocity.z, 0.0, 1e-10);
   ASSERT_EQ(hardware.on_deactivate(previous), hw::CallbackReturn::SUCCESS);
-  ASSERT_EQ(hardware.on_configure(previous), hw::CallbackReturn::SUCCESS);
-  EXPECT_EQ(state.imus.data(), storage);
-  EXPECT_EQ(rclcpp::Time(state.imus[0].header.stamp).nanoseconds(), 0);
-  EXPECT_NEAR(state.imus[0].angular_velocity.z, 0.0, 1e-10);
+  rclcpp::MessageInfo info;
+  std::this_thread::sleep_for(20ms);
+  pelvis->take(base, info);
+  std::this_thread::sleep_for(20ms);
+  EXPECT_FALSE(pelvis->take(base, info));
+  const auto last_stamp = rclcpp::Time(base.header.stamp);
+  ASSERT_EQ(hardware.on_activate(previous), hw::CallbackReturn::SUCCESS);
+  ASSERT_TRUE(take_imu(*pelvis, base));
+  EXPECT_GT(rclcpp::Time(base.header.stamp), last_stamp);
+  ASSERT_EQ(hardware.on_deactivate(previous), hw::CallbackReturn::SUCCESS);
 }
 
 template <typename Predicate>
@@ -298,7 +337,6 @@ TEST_F(MujocoHardware, CapturesCompleteMujocoMessagesIndependentlyOfControlReads
 
     const rclcpp_lifecycle::State previous;
     ASSERT_EQ(hardware.on_configure(previous), hw::CallbackReturn::SUCCESS);
-    EXPECT_TRUE(hardware.hardware_state().imus.empty());
     const auto* initial = hardware.try_acquire_mujoco_state();
     ASSERT_NE(initial, nullptr);
     check_frame(*initial);

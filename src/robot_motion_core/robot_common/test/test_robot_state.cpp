@@ -10,8 +10,7 @@ namespace
 class TestReader final : public robot_common::RobotStateReader
 {
 public:
-  explicit TestReader(std::vector<std::string> names, std::vector<std::string> imu_frames = {})
-    : RobotStateReader(std::move(names), std::move(imu_frames)), frames(make_state())
+  explicit TestReader(std::vector<std::string> names) : RobotStateReader(std::move(names)), frames(make_state())
   {
   }
 
@@ -34,7 +33,6 @@ TEST(RobotState, InitializesStorageForDifferentModels)
     EXPECT_EQ(state.joints.position, std::vector<double>(count));
     EXPECT_EQ(state.joints.velocity, std::vector<double>(count));
     EXPECT_EQ(state.joints.effort, std::vector<double>(count));
-    EXPECT_TRUE(state.imus.empty());
   }
 }
 
@@ -73,6 +71,7 @@ TEST(RobotStateReader, CopiesOnlyFreshCompleteSnapshotsIntoCallerStorage)
     auto& frame = source.frames.write_buffer();
     frame.sequence = i;
     frame.stamp = stamp;
+    frame.joints.header.stamp.sec = i;
     frame.joints.position[0] = -0.3;
     frame.joints.position[1] = static_cast<double>(i);
     frame.joints.velocity[1] = -0.5;
@@ -84,6 +83,7 @@ TEST(RobotStateReader, CopiesOnlyFreshCompleteSnapshotsIntoCallerStorage)
   ASSERT_TRUE(reader.try_read(state));
   EXPECT_EQ(state.joints.position.data(), storage);
   EXPECT_EQ(state.sequence, 8u);
+  EXPECT_EQ(state.joints.header.stamp.sec, 8);
   EXPECT_EQ(state.stamp, stamp);
   EXPECT_DOUBLE_EQ(state.joints.position[0], -0.3);
   EXPECT_DOUBLE_EQ(state.joints.position[elbow], 8.0);
@@ -127,49 +127,6 @@ TEST(RobotStateReader, InvalidFramesLeaveTheLastGoodSnapshotIntact)
     EXPECT_EQ(state.stamp, stamp);
     EXPECT_DOUBLE_EQ(state.joints.position[0], 0.25);
   }
-}
-
-TEST(RobotStateReader, CopiesImuValuesIntoFixedSlotsAndChecksSensorOrder)
-{
-  TestReader reader({ "waist" }, { "imu_in_pelvis", "imu_in_torso" });
-  auto output = reader.make_state();
-  ASSERT_EQ(output.imus.size(), 2u);
-  EXPECT_EQ(output.imus[0].header.frame_id, "imu_in_pelvis");
-  EXPECT_EQ(output.imus[1].header.frame_id, "imu_in_torso");
-  EXPECT_EQ(output.imus[0].orientation_covariance[0], -1.0);
-  EXPECT_EQ(output.imus[1].angular_velocity_covariance[0], -1.0);
-  EXPECT_EQ(output.imus[1].linear_acceleration_covariance[0], -1.0);
-  const auto* sensors = output.imus.data();
-  const auto* name = output.imus[0].header.frame_id.data();
-  auto& frame = reader.frames.write_buffer();
-  frame.joints.header.stamp.sec = 5;
-  auto& pelvis = frame.imus[0];
-  pelvis.header.stamp.nanosec = 123;
-  pelvis.orientation.w = 1.0;
-  pelvis.orientation_covariance[0] = 0.125;
-  pelvis.angular_velocity.x = 0.25;
-  pelvis.angular_velocity_covariance[0] = 0.5;
-  auto& torso = frame.imus[1];
-  torso.linear_acceleration.z = 9.81;
-  torso.linear_acceleration_covariance[0] = 0.25;
-  const auto expected = frame.imus;
-  reader.frames.publish();
-
-  robot_common::RobotState wrong_layout(reader.joint_names());
-  EXPECT_FALSE(reader.try_read(wrong_layout));
-  ASSERT_TRUE(reader.try_read(output));
-  EXPECT_EQ(output.joints.header.stamp.sec, 5);
-  EXPECT_EQ(output.imus, expected);
-  EXPECT_EQ(output.imus.data(), sensors);
-  EXPECT_EQ(output.imus[0].header.frame_id.data(), name);
-
-  auto& invalid = reader.frames.write_buffer();
-  std::swap(invalid.imus[0], invalid.imus[1]);
-  reader.frames.publish();
-  EXPECT_FALSE(reader.try_read(output));
-  EXPECT_EQ(output.imus, expected);
-  EXPECT_THROW(TestReader({ "waist" }, { "imu", "imu" }), std::invalid_argument);
-  EXPECT_THROW(TestReader({ "waist" }, { "" }), std::invalid_argument);
 }
 
 TEST(RobotStateReader, RejectsReorderedOrIncompleteJointArrays)
