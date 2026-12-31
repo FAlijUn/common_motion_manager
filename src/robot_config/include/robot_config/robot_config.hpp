@@ -1,6 +1,7 @@
 #pragma once
 
 #include <map>
+#include <optional>
 #include <string>
 
 namespace robot_config
@@ -40,10 +41,22 @@ struct TaskManagerConfig
   double update_rate{100.0};
 };
 
+struct VirtualSupportSettings
+{
+  bool enabled{false};
+  std::string body{"pelvis"};
+  double initial_lift_height{0.0};  // Relative to the reset pose, in metres.
+  // Omitted limits use the physics component's defaults.
+  std::optional<double> max_lift_speed;
+  std::optional<double> max_force;
+  std::optional<double> max_torque;
+};
+
 struct HardwareConfig
 {
   std::string plugin;
   double power_on_delay{0.0};  // Seconds of passive simulation before activation.
+  VirtualSupportSettings virtual_support{};
 };
 
 struct RobotConfig

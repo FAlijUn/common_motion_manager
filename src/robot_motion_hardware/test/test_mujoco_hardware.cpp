@@ -286,6 +286,71 @@ TEST_F(MujocoHardware, AdvancesWithoutWritesAndMatchesDirectMuJoCoForEveryJoint)
   }
 }
 
+TEST_F(MujocoHardware, SuspendsDuringPassiveStartupAndPreservesHeightAcrossReactivation)
+{
+  const auto robot = RobotModelFactory::create({ "moveit", "unitree_g1", "none", BaseType::kFloating });
+  auto config = mujoco_config;
+  config.power_on_delay = 0.8;
+  auto& support = config.virtual_support;
+  support.enabled = true;
+  support.initial_lift_height = 0.08;
+  support.max_lift_speed = 0.2;
+  support.max_force = 800.0;
+  support.max_torque = 120.0;
+  const auto xml = robot_motion_hardware::generate_hardware_description(*robot, config);
+  const auto systems = hw::parse_control_resources_from_urdf(xml);
+  ASSERT_EQ(systems.size(), 1u);
+  const auto& params = systems.front().hardware_parameters;
+  EXPECT_EQ(params.at("virtual_support.enabled"), "true");
+  EXPECT_EQ(params.at("virtual_support.body"), "pelvis");
+  EXPECT_DOUBLE_EQ(std::stod(params.at("virtual_support.max_force")), 800.0);
+  EXPECT_DOUBLE_EQ(std::stod(params.at("virtual_support.max_torque")), 120.0);
+
+  robot_motion_hardware::MujocoHardware hardware;
+  ASSERT_EQ(hardware.on_init(systems.front()), hw::CallbackReturn::SUCCESS);
+  const rclcpp_lifecycle::State previous;
+  ASSERT_EQ(hardware.on_configure(previous), hw::CallbackReturn::SUCCESS);
+  ASSERT_EQ(hardware.on_activate(previous), hw::CallbackReturn::SUCCESS);
+  ASSERT_EQ(hardware.on_deactivate(previous), hw::CallbackReturn::SUCCESS);
+  const auto* frame = hardware.try_acquire_mujoco_state();
+  ASSERT_NE(frame, nullptr);
+  ASSERT_GE(frame->time, config.power_on_delay);
+  ASSERT_EQ(frame->qpos.size(), 36u);
+  EXPECT_NEAR(frame->qpos[2], support.initial_lift_height, 0.01);
+  const double time = frame->time;
+
+  ASSERT_EQ(hardware.on_activate(previous), hw::CallbackReturn::SUCCESS);
+  std::this_thread::sleep_for(500ms);
+  ASSERT_EQ(hardware.on_deactivate(previous), hw::CallbackReturn::SUCCESS);
+  frame = hardware.try_acquire_mujoco_state();
+  ASSERT_NE(frame, nullptr);
+  EXPECT_GT(frame->time, time);
+  EXPECT_NEAR(frame->qpos[2], support.initial_lift_height, 0.01);
+  ASSERT_EQ(hardware.on_cleanup(previous), hw::CallbackReturn::SUCCESS);
+  ASSERT_EQ(hardware.on_configure(previous), hw::CallbackReturn::SUCCESS);
+  ASSERT_EQ(hardware.on_activate(previous), hw::CallbackReturn::SUCCESS);
+  ASSERT_EQ(hardware.on_deactivate(previous), hw::CallbackReturn::SUCCESS);
+  frame = hardware.try_acquire_mujoco_state();
+  ASSERT_NE(frame, nullptr);
+  EXPECT_NEAR(frame->qpos[2], support.initial_lift_height, 0.01);
+}
+
+TEST_F(MujocoHardware, RejectsInvalidVirtualSupportBeforeStartingPhysics)
+{
+  const auto fixed = RobotModelFactory::create({ "moveit", "unitree_g1", "none", BaseType::kFixed });
+  auto config = mujoco_config;
+  config.virtual_support.enabled = true;
+  EXPECT_THROW(robot_motion_hardware::generate_hardware_description(*fixed, config), std::invalid_argument);
+
+  const auto floating = RobotModelFactory::create({ "moveit", "unitree_g1", "none", BaseType::kFloating });
+  config.virtual_support.body = "left_ankle_roll_link";
+  const auto xml = robot_motion_hardware::generate_hardware_description(*floating, config);
+  const auto systems = hw::parse_control_resources_from_urdf(xml);
+  ASSERT_EQ(systems.size(), 1u);
+  robot_motion_hardware::MujocoHardware hardware;
+  EXPECT_EQ(hardware.on_init(systems.front()), hw::CallbackReturn::ERROR);
+}
+
 TEST_F(MujocoHardware, PassiveSimulationContinuesIntoPowerOnWithoutReset)
 {
   const auto robot = RobotModelFactory::create({ "moveit", "unitree_g1", "none", BaseType::kFixed });

@@ -32,8 +32,9 @@ target_link_libraries(${PROJECT_NAME}
 if(BUILD_TESTING)
   find_package(ament_cmake_gtest REQUIRED)
   find_package(robot_meta_task REQUIRED)
-  ament_add_gtest(test_robot_controller_manager test/test_robot_controller_manager.cpp test/test_control_loop.cpp
-    test/test_home.cpp)
+  ament_add_gtest(test_robot_controller_manager test/test_robot_controller_manager.cpp test/test_control_loop.cpp)
+  ament_add_gtest(test_home_simulation test/test_home.cpp)
+  target_link_libraries(test_home_simulation ${PROJECT_NAME} robot_meta_task::robot_meta_task)
   target_link_libraries(test_robot_controller_manager ${PROJECT_NAME}
     robot_meta_task::robot_meta_task robot_motion_hardware::joint_command)
 endif()

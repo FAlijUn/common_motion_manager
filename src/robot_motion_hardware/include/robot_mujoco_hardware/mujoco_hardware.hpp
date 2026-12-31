@@ -27,6 +27,7 @@ class Model;
 namespace robot_motion_hardware
 {
 class MujocoStatePublisher;
+class VirtualSupport;
 
 class MujocoHardware final : public hardware_interface::SystemInterface
 {
@@ -77,20 +78,26 @@ private:
   };
 
   Joint map_joint(const hardware_interface::ComponentInfo& joint, const urdf::Model& urdf) const;
+  void initialize_virtual_support(const hardware_interface::HardwareInfo& info);
   hardware_interface::CallbackReturn start_simulation();
   void enter_hold();
   void run(std::stop_token stop_token);
   bool step();
+  bool physics_step(const HardwareCommand& frame);
   void update_hold(const HardwareCommand& frame);
   bool publish_state();
   void publish_mujoco_state();
   void receive_state();
   void publish_command();
   void clear_commands();
-  hardware_interface::CallbackReturn stop();
+  hardware_interface::CallbackReturn stop(bool release_support = true);
 
   const rclcpp::Logger logger_;
   std::unique_ptr<robot_mujoco_model::MujocoModel> scene_;
+  // The support borrows the scene and must be destroyed first.
+  std::unique_ptr<VirtualSupport> virtual_support_;
+  double initial_lift_height_{};
+  int physics_substeps_{ 1 };
   std::vector<Joint> joints_;
   std::vector<double> hold_acceleration_;
   std::vector<double> hold_torque_;

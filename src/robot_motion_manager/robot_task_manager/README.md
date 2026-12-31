@@ -4,7 +4,7 @@
 
 ## 在 G1 仿真中运行
 
-下面的命令假设仓库根目录挂载到容器内的 `/workspace`。服务端直接读取已安装的 [robot_config.yaml](../../robot_config/config/robot_config.yaml)。默认基座为浮动，运行示例前请将 `robot.base_type` 改为 `fixed`，再构建以模拟外部支撑。Home 需要外部支撑，不负责平衡控制、操作吊架或持续保持姿态。
+下面的命令假设仓库根目录挂载到容器内的 `/workspace`。服务端直接读取已安装的 [robot_config.yaml](../../robot_config/config/robot_config.yaml)。G1 默认使用浮动基座和虚拟吊架，启动时自动提升 15 cm，并在上电后接受任务。使用固定基座时请关闭 `hardware.virtual_support.enabled`。Home 需要外部支撑，不负责平衡控制、操作吊架或持续保持姿态。
 
 在第一个终端编译并启动服务端。
 

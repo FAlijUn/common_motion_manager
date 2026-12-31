@@ -29,6 +29,57 @@ YAML::Node read_yaml(const std::string& file)
   }
 }
 
+VirtualSupportSettings read_virtual_support(const YAML::Node& node, const std::string& file)
+{
+  const auto context = file + ": hardware.virtual_support";
+  if(!node.IsMap())
+  {
+    throw std::invalid_argument(context + " must be a mapping");
+  }
+  VirtualSupportSettings settings;
+  try
+  {
+    if(node["enabled"])
+    {
+      settings.enabled = node["enabled"].as<bool>();
+    }
+    if(node["body"])
+    {
+      settings.body = node["body"].as<std::string>("");
+      if(settings.body.find_first_not_of(" \t\r\n") == std::string::npos)
+      {
+        throw std::invalid_argument(context + ".body must name a body");
+      }
+    }
+    if(node["initial_lift_height"])
+    {
+      settings.initial_lift_height = node["initial_lift_height"].as<double>();
+      if(!std::isfinite(settings.initial_lift_height) || settings.initial_lift_height < 0.0)
+      {
+        throw std::invalid_argument(context + ".initial_lift_height must be finite and nonnegative");
+      }
+    }
+    const auto read_limit = [&](const char* key, std::optional<double>& limit) {
+      if(const auto value = node[key])
+      {
+        limit = value.as<double>();
+        if(!std::isfinite(*limit) || *limit <= 0.0)
+        {
+          throw std::invalid_argument(context + "." + key + " must be finite and positive");
+        }
+      }
+    };
+    read_limit("max_lift_speed", settings.max_lift_speed);
+    read_limit("max_force", settings.max_force);
+    read_limit("max_torque", settings.max_torque);
+  }
+  catch(const YAML::Exception& error)
+  {
+    throw std::invalid_argument(context + ": " + error.what());
+  }
+  return settings;
+}
+
 HardwareConfig read_hardware(const YAML::Node& hardware, const std::string& file)
 {
   if(!hardware.IsMap())
@@ -48,6 +99,10 @@ HardwareConfig read_hardware(const YAML::Node& hardware, const std::string& file
     {
       throw std::invalid_argument(file + ": hardware.power_on_delay must be finite and nonnegative");
     }
+  }
+  if(const auto support = hardware["virtual_support"])
+  {
+    config.virtual_support = read_virtual_support(support, file);
   }
   return config;
 }
@@ -174,6 +229,10 @@ RobotConfig ConfigLoad::load_robot_config(const std::filesystem::path& path)
   if(const auto hardware = document["hardware"])
   {
     config.hardware = read_hardware(hardware, file);
+    if(config.hardware.virtual_support.enabled && config.base_type != BaseType::kFloating)
+    {
+      throw std::invalid_argument(file + ": hardware.virtual_support requires robot.base_type: floating");
+    }
   }
   if(const auto manager = document["controller_manager"])
   {

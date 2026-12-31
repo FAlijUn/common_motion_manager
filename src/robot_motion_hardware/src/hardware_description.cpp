@@ -32,17 +32,41 @@ std::string generate_hardware_description(const robot_model_interface::RobotMode
   system->SetAttribute("type", "system");
   auto* hardware = system->InsertNewChildElement("hardware");
   hardware->InsertNewChildElement("plugin")->SetText(config.plugin.c_str());
+  const auto parameter = [hardware](const char* name, auto value) {
+    auto* param = hardware->InsertNewChildElement("param");
+    param->SetAttribute("name", name);
+    param->SetText(value);
+  };
   if(config.power_on_delay != 0.0)
   {
-    auto* delay = hardware->InsertNewChildElement("param");
-    delay->SetAttribute("name", "power_on_delay");
-    delay->SetText(config.power_on_delay);
+    parameter("power_on_delay", config.power_on_delay);
+  }
+  const auto& support = config.virtual_support;
+  if(support.enabled)
+  {
+    if(!robot.is_floating_base())
+    {
+      throw_config_error("Virtual support requires a floating base");
+    }
+    parameter("virtual_support.enabled", "true");
+    parameter("virtual_support.body", support.body.c_str());
+    parameter("virtual_support.initial_lift_height", support.initial_lift_height);
+    if(support.max_lift_speed)
+    {
+      parameter("virtual_support.max_lift_speed", *support.max_lift_speed);
+    }
+    if(support.max_force)
+    {
+      parameter("virtual_support.max_force", *support.max_force);
+    }
+    if(support.max_torque)
+    {
+      parameter("virtual_support.max_torque", *support.max_torque);
+    }
   }
   if(!description.source_path.empty())
   {
-    auto* source = hardware->InsertNewChildElement("param");
-    source->SetAttribute("name", "source_path");
-    source->SetText(description.source_path.c_str());
+    parameter("source_path", description.source_path.c_str());
   }
 
   for(const auto& name : robot.actuated_joint_names())

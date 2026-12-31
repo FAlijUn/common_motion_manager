@@ -21,32 +21,34 @@ source install/setup.bash
 
 ## 虚拟吊架 VirtualSupport
 
-[`VirtualSupport`](include/robot_mujoco_hardware/virtual_support.hpp) 是独立的 MuJoCo 物理组件，当前尚未接入
-`MujocoHardware` 的启动流程。它需要浮动基座。G1 的 `pelvis` 和 `base_link` 刚性相连，吊架控制浮动根的位姿。
-固定基座、未知连杆和可相对基座运动的连杆会在构造时被拒绝。
+[`VirtualSupport`](include/robot_mujoco_hardware/virtual_support.hpp) 已接入 `MujocoHardware` 的仿真循环。
+在 [robot_config.yaml](../robot_config/config/robot_config.yaml) 中配置吊架。G1 的 `pelvis` 和浮动根
+`base_link` 刚性相连，吊架对浮动根施加支撑力和姿态力矩。
 
-在同一条仿真线程中使用组件，确保场景的生命周期覆盖吊架的生命周期。以下示例假定 `scene` 已加载浮动基座 G1。
-
-```cpp
-robot_motion_hardware::VirtualSupport support(scene);
-if(!support.enable())
-{
-  return false;
-}
-const double initial_height = support.height();
-if(!support.set_target_height(initial_height + 0.15))
-{
-  return false;
-}
-for(int i = 0; i < 1250; ++i)
-{
-  if(!support.update())
-  {
-    return false;
-  }
-  scene.step();
-}
+```yaml
+robot:
+  base_type: floating
+hardware:
+  plugin: robot_motion_hardware/MujocoHardware
+  power_on_delay: 2.0
+  virtual_support:
+    enabled: true
+    body: pelvis
+    initial_lift_height: 0.15
+    max_lift_speed: 0.1
+    max_force: 900.0
+    max_torque: 150.0
 ```
+
+`initial_lift_height` 是相对复位姿态的提升距离，单位为米，省略时原位支撑。
+配置完成后，吊架从第一个物理步开始工作，关节在 `kPassive` 阶段可以自由摆动。
+示例中参考高度用 1.5 秒提升 15 cm，关节在仿真时间达到 2 秒时自动上电。上电延迟和提升同时计时，
+激活不会等待吊架到位。任务运行和结束后吊架都持续支撑，暂停后重新激活不会重复提升。
+
+关闭或省略 `virtual_support.enabled` 即可禁用吊架。固定基座需关闭吊架。
+未知连杆和可相对基座运动的连杆会在初始化时被拒绝。当前没有运行时升降、释放服务或吊架任务。
+
+### 物理组件接口
 
 - `enable()` 记录当前位置与朝向，重复调用保留已有目标。重置仿真前应先调用 `release()`，重置后再启用。
 - `set_target_height(z)` 设置世界坐标系中的绝对高度，单位为米。参考高度默认每秒最多变化 0.1 m。
@@ -86,7 +88,7 @@ robot_common::TripleBuffer commands{ robot_motion_hardware::HardwareCommand(coun
 
 ## MuJoCo 状态快照
 
-插件在配置复位和每次成功步进后，将 [MujocoState](../robot_motion_core/robot_mujoco_interfaces/msg/MujocoState.msg)
+插件在配置复位和每个仿真周期结束后，将 [MujocoState](../robot_motion_core/robot_mujoco_interfaces/msg/MujocoState.msg)
 写入独立的三缓冲。消息与同一次采集的 `HardwareState` 共用 `sequence`。`time` 是仿真秒数，
 `qpos`、`qvel` 按 MuJoCo 顺序保存完整状态坐标和速度，包括浮动基座。三个槽位在初始化时按 `nq`、`nv` 分配。
 
@@ -150,7 +152,7 @@ hardware_interface::ResourceManager hardware(xml, true, true);
 
 - `kPassive` 从配置完成后开始。驱动关节输出零力矩，仿真和状态发布正常运行。激活请求会等待仿真时间达到配置值，再由仿真线程采集当前关节位置并进入 `kHold`。
 
-- `kHold` 会持续施加保持力矩。空指令不会覆盖已记录的位置。仿真时间、重力和接触照常运行，浮动根不受控，站立仍需外部支撑或平衡控制器。
+- `kHold` 会持续施加保持力矩。空指令不会覆盖已记录的位置。仿真时间、重力和接触照常运行，关节保持只作用于驱动关节，浮动根由吊架独立支撑。
 - 关节收到正的 `kp`、`kd` 或非零前馈力矩就进入 `kControl`。未接管的关节继续保持。
 - 阻抗控制释放时（两个增益和前馈力矩都归零），重新采集实际位置并回到 `kHold`。纯力矩控制接管后，零力矩仍按零力矩执行。
 - 模式切换依据仿真线程收到的指令。若宿主停止写入且没有提交清零帧，硬件继续执行上一帧。
@@ -170,8 +172,9 @@ torque = effort + kp * (position - q) + kd * (velocity - dq);
 
 ## 独立仿真线程
 
-宿主按控制周期串行调用 `read()`、控制器 `update()`、`write()`。仿真线程按
-`model.opt.timestep` 用 `rclcpp::WallRate` 调度，当前步长 2 ms，目标频率 500 Hz。
+宿主按控制周期串行调用 `read()`、控制器 `update()`、`write()`。仿真线程按模型原始步长用
+`rclcpp::WallRate` 调度，G1 默认每 2 ms 交换一次指令与反馈。启用吊架后，每帧执行 8 个 0.25 ms 的物理子步，
+每个子步重新计算关节力矩和吊架支撑力，避免浮动基座与关节耦合导致的数值振荡。禁用吊架时每帧只执行一步。
 两个线程通过两个单生产者、单消费者三缓冲交换数据。运行期间只有仿真线程访问 `mjData`。
 
 | 操作 | 行为 |
@@ -186,7 +189,7 @@ torque = effort + kp * (position - q) + kd * (velocity - dq);
 保留其他关节已提交的指令。力矩变化在仿真线程处理该帧后可见。
 
 宿主应串行执行生命周期切换与读写。配置时重置模型并提供初始反馈。激活会清除旧指令，保留同一份仿真状态，进入保持后才启动控制器。
-停用时等待线程退出，保留最后的位置和速度，清零命令与力矩。再次激活从保留的状态继续。
+停用时等待线程退出，保留位置、速度及吊架目标，清零关节命令与驱动力矩。再次激活从保留的状态继续。
 关闭、错误处理和析构都会回收线程。
 
 非有限指令或负增益会使 `write()` 拒绝整帧并返回错误。力矩溢出、非有限反馈或仿真不稳定会使

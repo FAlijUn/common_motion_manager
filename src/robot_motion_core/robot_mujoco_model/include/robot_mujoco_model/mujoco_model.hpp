@@ -15,6 +15,8 @@ public:
   const mjModel& model() const { return *model_; }
   mjData& data() { return *data_; }
   const mjData& data() const { return *data_; }
+  // Set the physics step in seconds before starting the simulation thread.
+  void set_timestep(double seconds);
   void reset();
   void step() { mj_step(model_.get(), data_.get()); }
   void save(const std::filesystem::path& path) const;

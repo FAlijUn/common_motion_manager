@@ -1,12 +1,20 @@
 robot:
   motion_backend: moveit  # moveit 或 curobo
   robot_body: unitree_g1
-  base_type: fixed  # fixed 固定基座，floating 浮动基座
+  base_type: floating  # fixed 固定基座，floating 浮动基座
   end_effector:   # 留空或 none 仅加载本体，unitree_g1 加载双灵巧手，unitree_g1_rubber 加载双橡胶手
 
 hardware:
   plugin: robot_motion_hardware/MujocoHardware  # pluginlib 注册名
   power_on_delay: 2.0  # MuJoCo 上电前的无驱动力矩仿真时长，单位秒。设为 0 或省略时立即上电。
+
+  virtual_support:
+    enabled: true  # 仅用于 MuJoCo 浮动基座。使用 fixed 时关闭或移除此配置块。
+    body: pelvis
+    initial_lift_height: 0.15  # 相对模型复位位置提升的高度，单位 m。
+    max_lift_speed: 0.1        # 参考高度变化速度上限，单位 m/s。
+    max_force: 900.0           # 支撑合力上限，单位 N。
+    max_torque: 150.0          # 姿态力矩上限，单位 N·m。
 
 controller_manager:
   update_rate: 500.0   # 控制线程频率，单位 Hz。500 Hz 对应 2 ms。

@@ -40,14 +40,14 @@ source install/setup.bash
 
 ## 实时观察 Home
 
-每个终端进入同一容器中的 `/workspace` 并执行 `source install/setup.bash`。观察回位时建议使用
-`robot.base_type: fixed`，修改配置后先重新编译 `robot_config`。浮动基座在没有支撑时会倒下。
+每个终端进入同一容器中的 `/workspace` 并执行 `source install/setup.bash`。G1 默认使用浮动基座和虚拟吊架。
+修改配置后先重新编译 `robot_config`，再重启任务节点和 Viewer。
 
 ```bash
 # 终端 A 先启动窗口，等待硬件状态
 ros2 run robot_motion_mujoco mujoco_viewer
 
-# 终端 B 启动唯一的物理仿真，观察重力下垂和自动上电
+# 终端 B 启动唯一的物理仿真，观察吊架提升、关节下垂和自动上电
 ros2 run robot_task_manager robot_task_manager_node
 
 # 终端 C 等待任务服务就绪后发送回位任务
@@ -55,7 +55,8 @@ ros2 action send_goal /robot_task_manager/execute_task robot_task_msg/action/Exe
   '{task_name: home, parameters: "{}"}' --feedback
 ```
 
-G1 配置中的 `hardware.power_on_delay: 2.0` 让关节在重力下自由运动 2 秒，然后自动保持当时的姿态。
+硬件通过[虚拟吊架](../robot_motion_hardware/README.md#虚拟吊架-virtualsupport)将骨盆提升 15 cm，窗口显示机器人实际位姿，不绘制吊索。
+`hardware.power_on_delay: 2.0` 让关节在重力下自由运动 2 秒，然后自动保持当时的姿态。
 设为 `0` 或省略该项可立即上电。仅启动 Viewer 时显示 `Waiting for data`，窗口不会自行仿真。
 上电与 Home 共用同一份硬件仿真状态。想再次观察下垂过程，保留 Viewer 并重启任务节点。
 
@@ -102,4 +103,4 @@ ros2 launch robot_motion_mujoco display.launch.py viewer:=none
   初始时双脚接触地面。日志里的 `contacts` 表示初始接触点数。
 - 碰撞几何体参与接触计算，画面只显示机器人的视觉网格。缺少碰撞几何体的
   URDF 链接不会自动生成碰撞形状。
-- 当前没有平衡控制器，浮动基座的机器人会在重力作用下倒下。查看初始姿态可先暂停再重置。
+- 独立预览没有硬件吊架和站立控制器，浮动基座的机器人会在重力作用下倒下。查看初始姿态可先暂停再重置。

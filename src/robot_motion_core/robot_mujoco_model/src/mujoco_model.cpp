@@ -3,6 +3,7 @@
 #include <ament_index_cpp/get_package_share_directory.hpp>
 #include <tinyxml2.h>
 
+#include <cmath>
 #include <stdexcept>
 #include <string_view>
 
@@ -135,6 +136,15 @@ MujocoModel::MujocoModel(const robot_model_interface::RobotDescription& descript
     throw std::runtime_error("MuJoCo could not allocate mjData");
   }
   mj_forward(model_.get(), data_.get());
+}
+
+void MujocoModel::set_timestep(double seconds)
+{
+  if(!std::isfinite(seconds) || seconds <= 0.0)
+  {
+    throw std::invalid_argument("MuJoCo timestep must be finite and positive");
+  }
+  model_->opt.timestep = seconds;
 }
 
 void MujocoModel::reset()

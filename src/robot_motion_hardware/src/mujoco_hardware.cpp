@@ -1,5 +1,6 @@
 #include <robot_mujoco_hardware/mujoco_hardware.hpp>
 #include <robot_mujoco_hardware/mujoco_state_publisher.hpp>
+#include <robot_mujoco_hardware/virtual_support.hpp>
 #include <robot_motion_hardware/hardware_error.hpp>
 
 #include <hardware_interface/types/hardware_interface_type_values.hpp>
@@ -94,6 +95,45 @@ MujocoHardware::Joint MujocoHardware::map_joint(const hardware_interface::Compon
   return { joint.name, model.jnt_qposadr[id], model.jnt_dofadr[id], lower, upper };
 }
 
+void MujocoHardware::initialize_virtual_support(const hardware_interface::HardwareInfo& info)
+{
+  const auto& params = info.hardware_parameters;
+  const auto enabled = params.find("virtual_support.enabled");
+  if(enabled == params.end() || enabled->second == "false")
+  {
+    return;
+  }
+  if(enabled->second != "true")
+  {
+    throw_config_error("virtual_support.enabled must be true or false");
+  }
+
+  VirtualSupportConfig config;
+  if(const auto body = params.find("virtual_support.body"); body != params.end())
+  {
+    config.body = body->second;
+  }
+  const auto number = [&](const char* key, double fallback) {
+    const auto it = params.find(key);
+    return it == params.end() ? fallback : parse_number(it->second, fallback);
+  };
+  initial_lift_height_ = number("virtual_support.initial_lift_height", 0.0);
+  if(initial_lift_height_ < 0.0)
+  {
+    throw_config_error("virtual_support.initial_lift_height must be nonnegative");
+  }
+  config.max_lift_speed = number("virtual_support.max_lift_speed", config.max_lift_speed);
+  config.max_force = number("virtual_support.max_force", config.max_force);
+  config.max_torque = number("virtual_support.max_torque", config.max_torque);
+  // The suspended G1 couples the light floating base to stiff joint drives. Integrate at
+  // 0.25 ms for the default 2 ms frame without changing the command or feedback rate.
+  physics_substeps_ = 8;
+  scene_->set_timestep(scene_->model().opt.timestep / physics_substeps_);
+  virtual_support_ = std::make_unique<VirtualSupport>(*scene_, config);
+  RCLCPP_INFO(logger_, "Virtual support on %s: lift %.3f m at up to %.3f m/s", config.body.c_str(),
+              initial_lift_height_, config.max_lift_speed);
+}
+
 hardware_interface::CallbackReturn MujocoHardware::on_init(const hardware_interface::HardwareInfo& info)
 {
   if(SystemInterface::on_init(info) != hardware_interface::CallbackReturn::SUCCESS)
@@ -124,7 +164,10 @@ hardware_interface::CallbackReturn MujocoHardware::on_init(const hardware_interf
         throw_config_error("MuJoCo power_on_delay must be nonnegative");
       }
     }
+    virtual_support_.reset();
+    physics_substeps_ = 1;
     scene_ = std::make_unique<robot_mujoco_model::MujocoModel>(description);
+    initialize_virtual_support(info);
     joints_.reserve(info.joints.size());
     std::unordered_set<std::string> names;
     for(const auto& joint : info.joints)
@@ -203,6 +246,12 @@ hardware_interface::CallbackReturn MujocoHardware::on_configure(const rclcpp_lif
 {
   stop();
   scene_->reset();
+  if(virtual_support_ && (!virtual_support_->enable() ||
+                          !virtual_support_->set_target_height(virtual_support_->height() + initial_lift_height_)))
+  {
+    RCLCPP_ERROR(logger_, "Failed to attach virtual support at the reset pose");
+    return hardware_interface::CallbackReturn::ERROR;
+  }
   failed_ = false;
   if(!publish_state())
   {
@@ -292,12 +341,14 @@ hardware_interface::CallbackReturn MujocoHardware::start_simulation()
 
 hardware_interface::CallbackReturn MujocoHardware::on_deactivate(const rclcpp_lifecycle::State&)
 {
-  return stop();
+  // Pause the scene without recapturing the anchor or adding the lift again on reactivation.
+  return stop(false);
 }
 
 hardware_interface::CallbackReturn MujocoHardware::on_shutdown(const rclcpp_lifecycle::State&)
 {
   const auto result = stop();
+  virtual_support_.reset();
   state_publisher_.reset();
   return result;
 }
@@ -394,7 +445,7 @@ void MujocoHardware::run(std::stop_token stop_token)
 {
   try
   {
-    rclcpp::WallRate rate(1.0 / scene_->model().opt.timestep);
+    rclcpp::WallRate rate(1.0 / (scene_->model().opt.timestep * physics_substeps_));
     while(!stop_token.stop_requested())
     {
       const bool activating = activation_pending_ && scene_->data().time >= power_on_delay_;
@@ -472,6 +523,18 @@ bool MujocoHardware::step()
   // Hold the last target, but recompute impedance using the current physics state every step.
   command_buffer_->try_acquire();
   const auto& frame = command_buffer_->read_buffer();
+  for(int i = 0; i < physics_substeps_; ++i)
+  {
+    if(!physics_step(frame))
+    {
+      return false;
+    }
+  }
+  return true;
+}
+
+bool MujocoHardware::physics_step(const HardwareCommand& frame)
+{
   update_hold(frame);
   auto& data = scene_->data();
   for(std::size_t i = 0; i < joints_.size(); ++i)
@@ -493,6 +556,12 @@ bool MujocoHardware::step()
       return false;
     }
     data.qfrc_applied[joint.dof] = std::clamp(torque, joint.lower, joint.upper);
+  }
+  // The support acts on the free joint only, including during passive power-on.
+  if(virtual_support_ && !virtual_support_->update())
+  {
+    RCLCPP_ERROR(logger_, "Invalid floating-base state or wrench in virtual support");
+    return false;
   }
   scene_->step();
   if(data.warning[mjWARN_BADQPOS].number || data.warning[mjWARN_BADQVEL].number || data.warning[mjWARN_BADQACC].number)
@@ -551,7 +620,7 @@ void MujocoHardware::clear_commands()
   std::fill(submitted_.joints.begin(), submitted_.joints.end(), JointCommand{});
 }
 
-hardware_interface::CallbackReturn MujocoHardware::stop()
+hardware_interface::CallbackReturn MujocoHardware::stop(bool release_support)
 {
   if(simulation_thread_.joinable())
   {
@@ -559,6 +628,10 @@ hardware_interface::CallbackReturn MujocoHardware::stop()
     state_publisher_->stop();
     simulation_thread_.join();
     receive_state();
+  }
+  if(virtual_support_ && release_support)
+  {
+    virtual_support_->release();
   }
   activation_pending_ = false;
   clear_commands();

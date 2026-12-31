@@ -24,7 +24,7 @@ protected:
     rclcpp::shutdown();
   }
 
-  void run_home(const std::string& tool, bool arms_only)
+  void run_home(const std::string& tool, bool arms_only, bool suspended = false)
   {
     robot_config::RobotConfig config{ "curobo", "unitree_g1", tool, robot_config::BaseType::kFixed };
     config.hardware.plugin = "robot_motion_hardware/MujocoHardware";
@@ -32,6 +32,12 @@ protected:
     if(tool == "none" && !arms_only)
     {
       config.hardware.power_on_delay = 2.0;
+    }
+    if(suspended)
+    {
+      config.base_type = robot_config::BaseType::kFloating;
+      config.hardware.virtual_support.enabled = true;
+      config.hardware.virtual_support.initial_lift_height = 0.15;
     }
     const auto model = robot_model_interface::RobotModelFactory::create(config);
     const auto pose = robot_meta_task::load_home_pose(model->urdf_model());
@@ -119,6 +125,11 @@ TEST_F(HomeSimulation, ReachesAndHandsOffSupportedPoseWithEachTool)
     SCOPED_TRACE(tool);
     ASSERT_NO_FATAL_FAILURE(run_home(tool, false));
   }
+}
+
+TEST_F(HomeSimulation, ReachesHomeWhileSuspendedAfterPassiveLift)
+{
+  run_home("none", false, true);
 }
 
 TEST_F(HomeSimulation, ReachesArmPoseWithIndependentWaistSupport)
