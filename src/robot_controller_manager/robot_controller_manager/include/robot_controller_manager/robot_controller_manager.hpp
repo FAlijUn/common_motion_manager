@@ -83,6 +83,7 @@ private:
                               const robot_model_interface::RobotModelInterface& model);
   bool activate_hardware();
   bool configure_controllers();
+  void connect_motion_targets();
   bool activate_controller(ControllerInfo& info);
   bool activate_assigned_controller(ControllerInfo& info, bool keep_loans_on_failure);
   bool deactivate_controller(ControllerInfo& info);

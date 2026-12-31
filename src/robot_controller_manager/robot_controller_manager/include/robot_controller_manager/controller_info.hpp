@@ -20,6 +20,9 @@ struct ControllerInfo
   // Registered references persist across stop/start, independently of hardware loans.
   std::vector<std::string> reference_interfaces{};
 
+  // Downstream joint controllers served by this pass-through instance.
+  std::vector<std::string> forwarded_controllers{};
+
   // Joint target layout for controllers accepting task commands.
   std::vector<std::string> target_joints{};
   double command_timeout{};

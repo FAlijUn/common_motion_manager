@@ -26,9 +26,16 @@ struct RobotGroup
   bool activate_on_start{false};
 };
 
+struct PassThroughConfig
+{
+  std::string plugin;
+  std::vector<std::string> controllers;
+};
+
 struct RobotGroups
 {
   std::map<std::string, RobotGroup> groups;
+  std::map<std::string, PassThroughConfig> passthrough_controllers;
 };
 
 struct ControllerManagerConfig

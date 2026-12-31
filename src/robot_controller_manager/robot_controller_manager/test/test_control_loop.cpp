@@ -11,6 +11,7 @@
 #include <robot_meta_task/joint_motion.hpp>
 #include <robot_meta_task/task_resources.hpp>
 
+#include <algorithm>
 #include <array>
 #include <chrono>
 #include <cstdint>
@@ -281,6 +282,14 @@ protected:
         expected.insert(group.controller);
       }
     }
+    for(const auto& [name, route] : config.passthrough_controllers)
+    {
+      if(std::any_of(route.controllers.begin(), route.controllers.end(),
+                     [&](const auto& target) { return expected.contains(target); }))
+      {
+        expected.insert(name);
+      }
+    }
     EXPECT_EQ(selected.size(), expected.size());
     EXPECT_EQ(std::set<std::string>(selected.begin(), selected.end()), expected);
   }
@@ -320,7 +329,8 @@ protected:
       EXPECT_TRUE(names.empty());
     }
     const std::set<std::string> active(names.begin(), names.end());
-    ASSERT_EQ(controllers.size(), hands ? 7u : 5u);
+    ASSERT_EQ(controllers.size(), hands ? 10u : 7u);
+    EXPECT_EQ(controllers.contains("hands_passthrough_controller"), hands);
     for(const auto* name : { "left_leg_controller", "right_leg_controller", "waist_controller", "left_arm_controller",
                              "right_arm_controller" })
     {
@@ -332,13 +342,34 @@ protected:
     {
       const auto& controller = entry.controller;
       EXPECT_EQ(entry.name, name);
-      EXPECT_EQ(entry.plugin, "robot_controllers/JointCommandController");
-      ASSERT_TRUE(controller->is_chainable());
       EXPECT_EQ(name, controller->get_node()->get_name());
       const bool activated = active.contains(name);
       EXPECT_EQ(controller->get_state().id(),
                 activated ? lifecycle_msgs::msg::State::PRIMARY_STATE_ACTIVE : expected_state)
           << name;
+      if(!entry.forwarded_controllers.empty())
+      {
+        EXPECT_EQ(entry.plugin, "robot_controllers/PassThroughCommandController");
+        EXPECT_FALSE(controller->is_chainable());
+        EXPECT_TRUE(entry.state_interfaces.empty());
+        std::vector<std::string> expected;
+        if(activated)
+        {
+          for(const auto& target : entry.forwarded_controllers)
+          {
+            const auto& refs = info(target).reference_interfaces;
+            expected.insert(expected.end(), refs.begin(), refs.end());
+          }
+          for(const auto& key : expected)
+          {
+            EXPECT_TRUE(resources().command_interface_is_claimed(key)) << key;
+          }
+        }
+        EXPECT_EQ(entry.command_interfaces, expected);
+        continue;
+      }
+      EXPECT_EQ(entry.plugin, "robot_controllers/JointCommandController");
+      ASSERT_TRUE(controller->is_chainable());
       const bool configured = expected_state == lifecycle_msgs::msg::State::PRIMARY_STATE_INACTIVE;
       EXPECT_EQ(controller->is_in_chained_mode(), configured);
       if(configured)
@@ -394,8 +425,8 @@ protected:
     ASSERT_TRUE(initialize_simulation());
     ASSERT_NO_FATAL_FAILURE(prepare_interfaces());
     ASSERT_TRUE(register_references());
-    ASSERT_TRUE(activate_batch({ "waist_controller", "left_arm_controller" }));
-    manager.motion_targets_ = std::make_shared<MotionTargetBuffer>(resources(), manager.active_controllers_);
+    manager.connect_motion_targets();
+    ASSERT_TRUE(activate_batch(manager.initial_active_controllers_));
     task.connect_motion_targets(manager.motion_targets_);
   }
 
@@ -429,7 +460,15 @@ protected:
 
   auto target_layout() const
   {
-    return manager.motion_targets_->layout();
+    std::vector<robot_common::MotionTarget> targets;
+    for(const auto* name : { "waist_controller", "left_arm_controller" })
+    {
+      for(const auto& target : manager.motion_targets_->layout())
+      {
+        if(target.controller == name) targets.push_back(target);
+      }
+    }
+    return targets;
   }
 
   bool activate(const std::string& name)
@@ -742,14 +781,15 @@ TEST_F(ControlLoopTest, TaskPublisherIsScopedToOneControlRun)
 {
   robot_meta_task::TaskResources task;
   ASSERT_TRUE(initialize_simulation());
-  select_on_start({ "waist_controller" });
+  select_on_start({ "left_leg_controller", "right_leg_controller", "waist_controller",
+                    "lower_body_passthrough_controller" });
   EXPECT_FALSE(manager.motion_targets());
   ASSERT_TRUE(manager.start());
   auto publisher = manager.motion_targets();
   ASSERT_TRUE(publisher);
   auto targets = publisher->layout();
-  ASSERT_EQ(targets.size(), 1u);
-  EXPECT_EQ(targets.front().controller, "waist_controller");
+  ASSERT_EQ(targets.size(), 3u);
+  EXPECT_EQ(targets.front().controller, "left_leg_controller");
   task.add_motion_target(targets.front());
   EXPECT_FALSE(task.publish());
   task.connect_motion_targets(publisher);
@@ -770,40 +810,15 @@ TEST_F(ControlLoopTest, TaskPublisherIsScopedToOneControlRun)
   EXPECT_TRUE(task.publish());
 }
 
-TEST_F(ControlLoopTest, TargetBufferRespectsExistingLoansAndDropsExpiredSnapshots)
+TEST_F(ControlLoopTest, TargetBufferSharesOnlyFreshCompleteSnapshotsWithoutClaimingReferences)
 {
   ControllerInfo arm{ "arm", "test" };
   ControllerInfo leg{ "leg", "test" };
-  std::array<double, 7> arm_values{}, leg_values{};
-  const auto register_group = [&](ControllerInfo& group, auto& values, double timeout) {
-    group.target_joints = { "joint" };
-    group.command_timeout = timeout;
-    std::vector<hardware_interface::CommandInterface> references;
-    for(const auto& field : robot_motion_hardware::kCommandFields)
-    {
-      references.emplace_back(group.name, std::string("joint/") + field.name, &values.at(references.size()));
-      group.reference_interfaces.push_back(references.back().get_name());
-    }
-    for(const auto* field : { "control_mode", "minimum_duration" })
-    {
-      references.emplace_back(group.name, field, &values.at(references.size()));
-      group.reference_interfaces.push_back(references.back().get_name());
-    }
-    group.supports_ruckig = true;
-    resources().import_controller_reference_interfaces(group.name, references);
-    resources().make_controller_reference_interfaces_available(group.name);
-  };
-  register_group(arm, arm_values, 1.0);
-  register_group(leg, leg_values, 0.001);
-  {
-    auto loan = resources().claim_command_interface("leg/joint/kd");
-    MotionTargetBuffer buffer(resources(), { &arm, &leg });
-    ASSERT_EQ(buffer.layout().size(), 1u);
-    EXPECT_EQ(buffer.layout()[0].controller, "arm");
-    EXPECT_FALSE(resources().command_interface_is_claimed("leg/joint/position"));
-  }
-
-  MotionTargetBuffer buffer(resources(), { &arm, &leg });
+  arm.target_joints = leg.target_joints = { "joint" };
+  arm.command_timeout = 1.0;
+  arm.supports_ruckig = true;
+  leg.command_timeout = 0.001;
+  MotionTargetBuffer buffer({ &arm, &leg });
   auto targets = buffer.layout();
   ASSERT_EQ(targets.size(), 2u);
   targets[0].joints.at(0) = { "joint", 0.2, -0.3, 0.4, 5.0, 0.6 };
@@ -812,19 +827,123 @@ TEST_F(ControlLoopTest, TargetBufferRespectsExistingLoansAndDropsExpiredSnapshot
   targets[1].joints.at(0).position = 0.1;
   ASSERT_TRUE(buffer.publish(targets));
   std::this_thread::sleep_for(std::chrono::milliseconds(3));
-  buffer.apply_pending();
-  EXPECT_DOUBLE_EQ(arm_values[0], 0.0);
-  EXPECT_DOUBLE_EQ(leg_values[0], 0.0);
+  buffer.acquire_pending();
+  EXPECT_EQ(buffer.current_target(0), nullptr);
+  EXPECT_EQ(buffer.current_target(1), nullptr);
   ASSERT_TRUE(buffer.publish({ targets[0] }));
-  buffer.apply_pending();
-  EXPECT_EQ(arm_values, (std::array<double, 7>{ 0.2, -0.3, 0.4, 5.0, 0.6, 1.0, 2.5 }));
+  buffer.acquire_pending();
+  const auto* first = buffer.current_target(0);
+  ASSERT_NE(first, nullptr);
+  EXPECT_EQ(first->control_mode, robot_common::ControlMode::kRuckig);
+  EXPECT_DOUBLE_EQ(first->minimum_duration, 2.5);
+  EXPECT_EQ(buffer.current_target(1), nullptr);
   targets[0].control_mode = robot_common::ControlMode::kJtc;
   ASSERT_TRUE(buffer.publish({ targets[0] }));
-  buffer.apply_pending();
-  EXPECT_DOUBLE_EQ(arm_values[5], 2.0);
-  EXPECT_DOUBLE_EQ(arm_values[6], 2.5);
+  EXPECT_EQ(buffer.current_target(0), first);
+  EXPECT_EQ(first->control_mode, robot_common::ControlMode::kRuckig);
+  buffer.acquire_pending();
+  ASSERT_NE(buffer.current_target(0), nullptr);
+  EXPECT_EQ(buffer.current_target(0)->control_mode, robot_common::ControlMode::kJtc);
+  buffer.acquire_pending();
+  EXPECT_EQ(buffer.current_target(0), nullptr);
   buffer.close();
-  check_claims(false);
+  EXPECT_FALSE(buffer.publish(targets));
+}
+
+TEST_F(ControlLoopTest, PassThroughForwardsEveryFieldAndLeavesOmittedModeUntouched)
+{
+  pluginlib::ClassLoader<controller_interface::ControllerInterface> loader(
+      "controller_interface", "controller_interface::ControllerInterface");
+  auto plugin = loader.createSharedInstance("robot_controllers/PassThroughCommandController");
+  ASSERT_EQ(plugin->init("test_passthrough"), controller_interface::return_type::OK);
+  ASSERT_EQ(plugin->configure().id(), lifecycle_msgs::msg::State::PRIMARY_STATE_INACTIVE);
+  ControllerInfo arm{ "arm", "test" };
+  arm.target_joints = { "joint" };
+  arm.command_timeout = 1.0;
+  arm.supports_ruckig = true;
+  auto buffer = std::make_shared<MotionTargetBuffer>(std::vector<ControllerInfo*>{ &arm });
+  auto& consumer = dynamic_cast<robot_common::MotionTargetConsumer&>(*plugin);
+  consumer.connect_motion_targets(buffer, { "arm" });
+
+  std::array<double, 7> values{};
+  std::vector<hardware_interface::CommandInterface> refs;
+  for(const auto* field : { "joint/position", "joint/velocity", "joint/effort", "joint/kp", "joint/kd",
+                            "control_mode", "minimum_duration" })
+  {
+    refs.emplace_back("arm", field, &values.at(refs.size()));
+  }
+  std::vector<hardware_interface::LoanedCommandInterface> loans;
+  for(auto& ref : refs)
+  {
+    loans.emplace_back(ref);
+  }
+  plugin->assign_interfaces(std::move(loans), {});
+  ASSERT_EQ(plugin->get_node()->activate().id(), lifecycle_msgs::msg::State::PRIMARY_STATE_ACTIVE);
+  auto targets = buffer->layout();
+  auto& target = targets.front();
+  target.joints.at(0) = { "joint", 0.2, -0.3, 0.4, 5.0, 0.6 };
+  target.control_mode = robot_common::ControlMode::kRuckig;
+  target.minimum_duration = 2.5;
+  const auto step = [&] {
+    buffer->acquire_pending();
+    return plugin->update(rclcpp::Time(0), rclcpp::Duration::from_seconds(0.002));
+  };
+  ASSERT_TRUE(buffer->publish(targets));
+  ASSERT_EQ(step(), controller_interface::return_type::OK);
+  EXPECT_EQ(values, (std::array<double, 7>{ 0.2, -0.3, 0.4, 5.0, 0.6, 1.0, 2.5 }));
+  values.fill(-1.0);
+  ASSERT_EQ(step(), controller_interface::return_type::OK);
+  EXPECT_TRUE(std::all_of(values.begin(), values.end(), [](double value) { return value == -1.0; }));
+  target.control_mode.reset();
+  ASSERT_TRUE(buffer->publish(targets));
+  ASSERT_EQ(step(), controller_interface::return_type::OK);
+  EXPECT_DOUBLE_EQ(values[5], -1.0);
+  target.control_mode = robot_common::ControlMode::kJtc;
+  ASSERT_TRUE(buffer->publish(targets));
+  ASSERT_EQ(step(), controller_interface::return_type::OK);
+  EXPECT_DOUBLE_EQ(values[5], 2.0);
+  EXPECT_DOUBLE_EQ(values[6], 2.5);
+  ASSERT_EQ(plugin->get_node()->deactivate().id(), lifecycle_msgs::msg::State::PRIMARY_STATE_INACTIVE);
+  plugin->release_interfaces();
+}
+
+TEST_F(ControlLoopTest, PassThroughOwnsOnlyItsDownstreamReferencesAndReleasesThemTogether)
+{
+  robot_meta_task::TaskResources task;
+  ASSERT_NO_FATAL_FAILURE(prepare_targets(task));
+  const std::string lower = "lower_body_passthrough_controller";
+  const std::string upper = "upper_body_passthrough_controller";
+  EXPECT_FALSE(deactivate("waist_controller"));
+  ASSERT_TRUE(deactivate(lower));
+  for(const auto& name : info(lower).forwarded_controllers)
+  {
+    for(const auto& key : info(name).reference_interfaces)
+    {
+      EXPECT_FALSE(resources().command_interface_is_claimed(key));
+    }
+  }
+  for(const auto& key : info(upper).command_interfaces)
+  {
+    EXPECT_TRUE(resources().command_interface_is_claimed(key));
+  }
+  {
+    auto loan = resources().claim_command_interface("waist_controller/waist_yaw_joint/kd");
+    EXPECT_FALSE(activate(lower));
+    EXPECT_FALSE(resources().command_interface_is_claimed("left_leg_controller/left_hip_pitch_joint/position"));
+    EXPECT_TRUE(info(lower).command_interfaces.empty());
+  }
+  ASSERT_TRUE(activate(lower));
+  EXPECT_TRUE(resources().command_interface_is_claimed("waist_controller/waist_yaw_joint/kd"));
+}
+
+TEST_F(ControlLoopTest, JointControllerWithoutPassThroughDoesNotExposeTaskTargets)
+{
+  ASSERT_TRUE(initialize_simulation());
+  select_on_start({ "waist_controller" });
+  ASSERT_TRUE(manager.start());
+  EXPECT_TRUE(manager.motion_targets()->layout().empty());
+  EXPECT_FALSE(resources().command_interface_is_claimed("waist_controller/waist_yaw_joint/position"));
+  manager.stop();
 }
 
 TEST_F(ControlLoopTest, ConfiguresOnlyAssembledControllerGroupsOnStart)

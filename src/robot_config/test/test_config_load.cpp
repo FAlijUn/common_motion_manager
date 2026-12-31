@@ -223,6 +223,11 @@ TEST(ConfigLoad, LoadsG1GroupMappings)
 {
   const auto config = robot_config::ConfigLoad::load_robot_groups();
   EXPECT_EQ(config.groups.size(), 7u);
+  ASSERT_EQ(config.passthrough_controllers.size(), 3u);
+  const auto& lower = config.passthrough_controllers.at("lower_body_passthrough_controller");
+  EXPECT_EQ(lower.plugin, "robot_controllers/PassThroughCommandController");
+  EXPECT_EQ(lower.controllers,
+            (std::vector<std::string>{"left_leg_controller", "right_leg_controller", "waist_controller"}));
   EXPECT_EQ(config.groups.at("left_arm").controller, "left_arm_controller");
   EXPECT_EQ(config.groups.at("left_arm").plugin, "robot_controllers/JointCommandController");
   EXPECT_FALSE(config.groups.at("waist").optional);
@@ -232,6 +237,20 @@ TEST(ConfigLoad, LoadsG1GroupMappings)
     EXPECT_TRUE(group.activate_on_start) << name;
   }
   EXPECT_THROW(robot_config::ConfigLoad::body_config_directory("../unitree_g1"), std::invalid_argument);
+}
+
+TEST_F(ConfigFile, RejectsInvalidPassThroughRoutes)
+{
+  for(const std::string routes : {
+          "[]", "{c: {plugin: test/P, controllers: [c]}}", "{p: {controllers: [c]}}",
+          "{p: {plugin: test/P}}", "{p: {plugin: ' ', controllers: [c]}}",
+          "{p: {plugin: test/P, controllers: []}}", "{p: {plugin: test/P, controllers: [missing]}}",
+          "{p: {plugin: test/P, controllers: [c, c]}}",
+          "{p: {plugin: test/P, controllers: [c]}, q: {plugin: test/P, controllers: [c]}}"})
+  {
+    write("groups: {arm: {controller: c, plugin: example/Arm}}\npassthrough_controllers: " + routes);
+    EXPECT_THROW(robot_config::ConfigLoad::load_robot_groups(path), std::invalid_argument) << routes;
+  }
 }
 
 TEST_F(ConfigFile, SelectsStartupIndependentlyOfOptionalAssembly)

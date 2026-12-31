@@ -216,6 +216,39 @@ bool RobotControllerManager::initialize_controllers(const robot_config::RobotCon
       RCLCPP_ERROR(logger_, "No controller groups matched robot '%s'", config.robot_body.c_str());
       return false;
     }
+    // Append consumers after their providers. The update loop runs this order in reverse.
+    for(const auto& [name, route] : groups.passthrough_controllers)
+    {
+      ControllerInfo info{ name, route.plugin };
+      for(const auto& target : route.controllers)
+      {
+        if(std::find(initial_active_controllers_.begin(), initial_active_controllers_.end(), target) ==
+           initial_active_controllers_.end())
+        {
+          continue;  // Not assembled or disabled by activate_on_start.
+        }
+        if(controllers_.at(target).target_joints.empty())
+        {
+          throw std::invalid_argument("Unsupported pass-through target: " + target);
+        }
+        info.forwarded_controllers.push_back(target);
+      }
+      if(info.forwarded_controllers.empty())
+      {
+        continue;
+      }
+      info.controller = controller_loader_->createSharedInstance(info.plugin);
+      if(!dynamic_cast<robot_common::MotionTargetConsumer*>(info.controller.get()) ||
+         info.controller->init(name, "", options) != controller_interface::return_type::OK ||
+         info.controller->get_state().id() != lifecycle_msgs::msg::State::PRIMARY_STATE_UNCONFIGURED)
+      {
+        throw std::runtime_error("Failed to initialize pass-through controller " + name + " (" + route.plugin + ")");
+      }
+      RCLCPP_INFO(logger_, "Loaded '%s' (%s), downstream controllers=%zu", name.c_str(), route.plugin.c_str(),
+                  info.forwarded_controllers.size());
+      controllers_.emplace(name, std::move(info));
+      initial_active_controllers_.push_back(name);
+    }
     return true;
   }
   catch(const std::exception& error)
@@ -268,6 +301,36 @@ bool RobotControllerManager::configure_controllers()
     RCLCPP_INFO(logger_, "Configured controller '%s', state=%s", name.c_str(), configured.label().c_str());
   }
   return true;
+}
+
+void RobotControllerManager::connect_motion_targets()
+{
+  std::set<std::string> routed;
+  for(const auto& name : initial_active_controllers_)
+  {
+    const auto& downstream = controllers_.at(name).forwarded_controllers;
+    routed.insert(downstream.begin(), downstream.end());
+  }
+
+  // Preserve the existing task-side layout order, independent of the pass-through instances.
+  std::vector<ControllerInfo*> targets;
+  for(const auto& name : initial_active_controllers_)
+  {
+    if(routed.contains(name))
+    {
+      targets.push_back(&controllers_.at(name));
+    }
+  }
+  motion_targets_ = std::make_shared<MotionTargetBuffer>(targets);
+  for(const auto& name : initial_active_controllers_)
+  {
+    auto& info = controllers_.at(name);
+    if(!info.forwarded_controllers.empty())
+    {
+      auto& consumer = dynamic_cast<robot_common::MotionTargetConsumer&>(*info.controller);
+      consumer.connect_motion_targets(motion_targets_, info.forwarded_controllers);
+    }
+  }
 }
 
 bool RobotControllerManager::activate_controller(ControllerInfo& info)
@@ -836,13 +899,17 @@ bool RobotControllerManager::start()
     const bool hardware_ready = rclcpp::ok() && activate_hardware();
     loop_->phase = LoopPhase::kStarting;
     if(!hardware_ready || loop_->stop_requested.load() || !rclcpp::ok() ||
-       !configure_controllers() || !register_reference_interfaces() ||
-       !activate_controllers(initial_active_controllers_) || loop_->stop_requested.load())
+       !configure_controllers() || !register_reference_interfaces())
     {
       stop_components();
       return false;
     }
-    motion_targets_ = std::make_shared<MotionTargetBuffer>(*resource_manager_, active_controllers_);
+    connect_motion_targets();
+    if(loop_->stop_requested.load() || !activate_controllers(initial_active_controllers_) || loop_->stop_requested.load())
+    {
+      stop_components();
+      return false;
+    }
     robot_state_ = std::make_shared<RobotStateBuffer>(*resource_manager_, state_joint_names_);
     // The host may call shutdown immediately after start(), before the worker has run.
     loop_->owner = std::thread::id{};
@@ -936,7 +1003,7 @@ bool RobotControllerManager::read(const rclcpp::Time& time, const rclcpp::Durati
 
 bool RobotControllerManager::update(const rclcpp::Time& time, const rclcpp::Duration& period)
 {
-  motion_targets_->apply_pending();
+  motion_targets_->acquire_pending();
   // Providers activate first. Update their consumers first to propagate references in this cycle.
   for(const auto* info : active_controllers_ | std::views::reverse)
   {

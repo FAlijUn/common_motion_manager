@@ -1,4 +1,20 @@
-# JointCommandController
+# 关节控制器与任务目标透传
+
+## PassThroughCommandController
+
+`robot_controllers/PassThroughCommandController` 是普通的 `controller_interface::ControllerInterface` 插件。
+在 [robot_groups.yaml](../../robot_config/config/unitree_g1/robot_groups.yaml) 的 `passthrough_controllers` 中为每个实例配置下游控制器。
+管理器在激活前注入同一个只读目标通道，按关节顺序申领下游引用，停用后归还。
+
+```text
+Home → TaskResources → MotionTargetBuffer → PassThroughCommandController → JointCommandController → Hardware
+```
+
+透传实例仅转发本周期选中的组，传递五个关节字段和组级 `control_mode`、`minimum_duration`。
+同一个控制周期内，下游按目标执行轨迹生成和限幅。没有新帧时透传实例不写入引用，避免刷新下游超时计时器。
+下身、双臂和可选双手共享一次读帧，实例之间不竞争三缓冲。
+
+## JointCommandController
 
 `robot_controllers/JointCommandController` 是 ROS 2 Humble 的
 `controller_interface::ChainableControllerInterface` 插件。每个实例独占一个关节组的五个命令接口，

@@ -69,8 +69,9 @@ if(state && !state->is_stale(std::chrono::milliseconds(100)))
 重新启动后需要获取新的发布端并重新连接。连接操作和发布操作应串行执行。
 
 `layout()` 给出可写的控制器实例名和组内关节顺序，数值字段初始为零，不代表机器人当前姿态。
-通道只申领已激活的 `robot_controllers/JointCommandController` 的空闲引用。
-若某个组的任一引用已被上层控制器申领，整个组都会从模板中排除。
+只有配置给透传实例且随启动激活的关节组会出现在模板中。任务仍使用 `waist_controller` 等下游实例名。
+`MotionTargetBuffer` 校验目标并交换快照，不持有硬件接口。每个 `PassThroughCommandController`
+通过管理器申领所属关节组的全部引用。任一引用冲突时启动失败，已申领的接口随回滚释放。
 
 - 同一任务线程的节点分别调用 `resources.add_motion_target(target)`，每次添加一个组。每组按模板顺序提供全部关节，
   每个关节填写 `position`、`velocity`、`effort`（前馈力矩）、`kp` 和 `kd`。
@@ -130,14 +131,26 @@ groups:
 `optional` 决定整组关节未装配时能否跳过加载。`activate_on_start` 决定加载成功后是否将实例名加入
 `initial_active_controllers_`，两个字段均默认为 `false`。关闭初始激活的控制器仍会加载和配置。
 
-G1 默认选中全部已装配的组。无末端或装配橡胶手时名单有 5 个实例，装配双灵巧手时有 7 个。
+在同一个文件的 `passthrough_controllers` 下配置透传实例。每个下游控制器只能出现一次。
+关闭启动激活的组和未装配的可选组会被过滤，透传实例没有可用下游时跳过加载。
+未配置透传的关节组不接收任务目标。
+
+```yaml
+passthrough_controllers:
+  lower_body_passthrough_controller:
+    plugin: robot_controllers/PassThroughCommandController
+    controllers: [left_leg_controller, right_leg_controller, waist_controller]
+```
+
+G1 默认选中全部已装配的组。无末端或装配橡胶手时加载 5 个关节控制器和 2 个透传实例，
+装配双灵巧手时加载 7 个关节控制器和 3 个透传实例。
 重新初始化时根据当前机型和装配情况重新生成名单。`robot_config.yaml` 无需重复列出控制器名称。
 `start()` 每次都按初始名单激活。空名单允许启动硬件读写循环，所有控制器保持 `INACTIVE`。
-目前的组按组名遍历，尚未按级联依赖自动排序。
+关节控制器先激活，透传实例后激活。停用和更新都按相反顺序执行。
 
 旧配置中的 `type: joint` 需替换为 `plugin`。管理器根据 pluginlib 中的注册信息选择普通控制器
 `ControllerInterface` 或级联控制器 `ChainableControllerInterface` 的加载器。插件名未注册或同时匹配两种基类时，
-初始化失败。两类插件目前都按实例名从 `joint_command_controller_config.yaml` 读取关节列表，用于匹配装配后的模型。
+初始化失败。关节组按实例名从 `joint_command_controller_config.yaml` 读取关节列表，透传实例复用下游关节布局。
 
 管理器按实例名索引 [ControllerInfo](include/robot_controller_manager/controller_info.hpp)，通过
 `ControllerInterfaceBase` 持有两类控制器。生命周期状态直接从 `controller->get_state()` 读取。
@@ -149,7 +162,7 @@ G1 默认选中全部已装配的组。无末端或装配橡胶手时名单有 5
 | `reference_interfaces` | 注册成功的级联引用接口名，停机后保留，移除注册时清空。普通控制器始终为空 |
 | `target_joints`、`command_timeout` | 任务侧可写的关节顺序和目标超时时间，来自关节控制器配置 |
 
-| G1 末端 | 控制器实例 |
+| G1 末端 | 底层关节控制器 |
 |---|---|
 | 无末端或橡胶手 | 左右腿、腰部、左右臂，共 5 个 |
 | 双灵巧手 | 加上左右手，共 7 个 |
@@ -246,7 +259,7 @@ return deactivate_controllers(lower);
 每次启动的首轮使用配置周期，之后使用本轮与上轮开始时刻的实际间隔。系统时间调整和 ROS 仿真时间跳变不会改变该间隔。
 
 1. `read()` 调用 `ResourceManager::read()` 获取硬件反馈，成功后通过 `RobotStateBuffer` 发布整机状态。
-2. `update()` 先将新目标写入已申领的级联引用，再按激活顺序的逆序，串行调用每个已激活控制器的 `update(time, period)`。
+2. `update()` 从三缓冲获取一次本周期快照，再逆序更新已激活的控制器。透传实例读取同一帧，分别写入各自下游的级联引用。
 3. 所有更新成功后，`write()` 调用 `ResourceManager::write()` 统一提交命令。激活名单为空时仍执行硬件读写。
 
 级联控制器按下层到上层激活，更新时先执行上层，再由下层读取本周期的引用值并写入关节命令。

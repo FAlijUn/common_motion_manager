@@ -358,6 +358,40 @@ RobotGroups ConfigLoad::load_robot_groups(const std::filesystem::path& path)
       throw std::invalid_argument(file + ": invalid or duplicate controller/group: " + name);
     }
   }
+  if(const auto passthrough = document["passthrough_controllers"])
+  {
+    if(!passthrough.IsMap())
+    {
+      throw std::invalid_argument(file + ": expected a passthrough_controllers mapping");
+    }
+    std::unordered_set<std::string> routed;
+    for(const auto& entry : passthrough)
+    {
+      const auto name = entry.first.as<std::string>("");
+      const auto node = entry.second;
+      if(name.empty() || name.find_first_of("/ \t\r\n") != std::string::npos || controllers.count(name) ||
+         !node.IsMap() || !node["plugin"] || !node["plugin"].IsScalar() || node["plugin"].Scalar().empty() ||
+         node["plugin"].Scalar().find_first_of(" \t\r\n") != std::string::npos ||
+         !node["controllers"] || !node["controllers"].IsSequence() || node["controllers"].size() == 0)
+      {
+        throw std::invalid_argument(file + ": invalid passthrough controller: " + name);
+      }
+      PassThroughConfig config{node["plugin"].Scalar(), {}};
+      for(const auto& target : node["controllers"])
+      {
+        const auto controller = target.as<std::string>("");
+        if(!controllers.count(controller) || !routed.insert(controller).second)
+        {
+          throw std::invalid_argument(file + ": unknown or duplicate passthrough target: " + controller);
+        }
+        config.controllers.push_back(controller);
+      }
+      if(!result.passthrough_controllers.emplace(name, std::move(config)).second)
+      {
+        throw std::invalid_argument(file + ": duplicate passthrough controller: " + name);
+      }
+    }
+  }
   return result;
 }
 
