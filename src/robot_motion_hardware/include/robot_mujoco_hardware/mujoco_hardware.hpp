@@ -3,10 +3,13 @@
 #include <robot_common/triple_buffer.hpp>
 #include <robot_motion_hardware/hardware_command.hpp>
 #include <robot_motion_hardware/hardware_state.hpp>
+#include <robot_motion_hardware/joint_hold.hpp>
+#include <robot_mujoco_interfaces/msg/mujoco_state.hpp>
 #include <hardware_interface/system_interface.hpp>
 #include <rclcpp/logger.hpp>
 
 #include <atomic>
+#include <chrono>
 #include <memory>
 #include <optional>
 #include <string>
@@ -25,6 +28,11 @@ class Model;
 
 namespace robot_motion_hardware
 {
+class ImuPublisher;
+class MujocoSimulationInterface;
+class MujocoStatePublisher;
+class VirtualSupport;
+
 class MujocoHardware final : public hardware_interface::SystemInterface
 {
 public:
@@ -36,6 +44,7 @@ public:
   std::vector<hardware_interface::CommandInterface> export_command_interfaces() override;
 
   hardware_interface::CallbackReturn on_configure(const rclcpp_lifecycle::State& previous_state) override;
+  hardware_interface::CallbackReturn on_cleanup(const rclcpp_lifecycle::State& previous_state) override;
   hardware_interface::CallbackReturn on_activate(const rclcpp_lifecycle::State& previous_state) override;
   hardware_interface::CallbackReturn on_deactivate(const rclcpp_lifecycle::State& previous_state) override;
   hardware_interface::CallbackReturn on_shutdown(const rclcpp_lifecycle::State& previous_state) override;
@@ -46,6 +55,10 @@ public:
   hardware_interface::return_type read(const rclcpp::Time& time, const rclcpp::Duration& period) override;
   hardware_interface::return_type write(const rclcpp::Time& time, const rclcpp::Duration& period) override;
 
+  // The publisher owns the read slot whenever the simulation thread is running.
+  // Consume the frame before the next acquisition or activation.
+  const robot_mujoco_interfaces::msg::MujocoState* try_acquire_mujoco_state() noexcept;
+
 private:
   struct Joint
   {
@@ -54,20 +67,49 @@ private:
     int dof;
     double lower;
     double upper;
+
+    // Owned by the simulation thread while active.
+    JointHold hold{};
   };
 
+  struct ImuOffsets
+  {
+    int orientation;
+    int angular_velocity;
+    int linear_acceleration;
+  };
+
+  ImuOffsets map_imu(const std::string& frame) const;
   Joint map_joint(const hardware_interface::ComponentInfo& joint, const urdf::Model& urdf) const;
+  void initialize_virtual_support(const hardware_interface::HardwareInfo& info);
+  hardware_interface::CallbackReturn start_simulation();
+  void enter_hold();
   void run(std::stop_token stop_token);
   bool step();
+  bool physics_step(const HardwareCommand& frame);
+  void compute_hold_torques();
   bool publish_state();
-  void receive_state();
+  void publish_imus();
+  void publish_mujoco_state();
+  bool receive_state();
   void publish_command();
   void clear_commands();
-  hardware_interface::CallbackReturn stop();
+  hardware_interface::CallbackReturn stop(bool release_support = true);
 
   const rclcpp::Logger logger_;
   std::unique_ptr<robot_mujoco_model::MujocoModel> scene_;
+  // The support borrows the scene and must be destroyed first.
+  std::unique_ptr<VirtualSupport> virtual_support_;
+  std::unique_ptr<MujocoSimulationInterface> simulation_interface_;
+  double initial_lift_height_{};
+  int physics_substeps_{ 1 };
   std::vector<Joint> joints_;
+  double imu_phase_{};
+  double imu_phase_step_{};
+  std::vector<ImuOffsets> imu_offsets_;
+  std::unique_ptr<ImuPublisher> imu_publisher_;
+  std::vector<double> hold_acceleration_;
+  std::vector<double> hold_torque_;
 
   // Stable storage for the exported ros2_control handles. Only the host accesses it.
   HardwareState state_;
@@ -76,7 +118,12 @@ private:
 
   std::optional<robot_common::TripleBuffer<HardwareState>> state_buffer_;
   std::optional<robot_common::TripleBuffer<HardwareCommand>> command_buffer_;
+  std::optional<robot_common::TripleBuffer<robot_mujoco_interfaces::msg::MujocoState>> mujoco_state_buffer_;
+  std::unique_ptr<MujocoStatePublisher> state_publisher_;
   std::uint64_t state_sequence_{};
+  double power_on_delay_{};
+  std::chrono::duration<double> write_timeout_{ 0.1 };
+  std::atomic<bool> activation_pending_{ false };
   std::atomic<bool> failed_{ false };
   std::jthread simulation_thread_;
 };

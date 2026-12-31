@@ -1,30 +1,30 @@
 #pragma once
 
+#include <robot_common/control_mode.hpp>
+
 #include <limits>
 #include <string>
 #include <vector>
 
 namespace robot_config
 {
-enum class ControlMode
-{
-  kDirect,
-  kRuckig,
-  kJtc
-};
-
 struct TrajectoryConfig
 {
-  double duration{};  // JTC segment duration in seconds.
   std::vector<double> max_velocity;
   std::vector<double> max_acceleration;
   std::vector<double> max_jerk;
+  double duration{};  // Default JTC segment duration in seconds.
+
+  bool has_ruckig_limits() const noexcept
+  {
+    return !max_velocity.empty() || !max_acceleration.empty() || !max_jerk.empty();
+  }
 };
 
 struct ControllerConfig
 {
   std::vector<std::string> joints;
-  ControlMode control_mode{ControlMode::kDirect};
+  robot_common::ControlMode control_mode{robot_common::ControlMode::kDirect};
   TrajectoryConfig trajectory;
   double command_timeout{0.1};
   double ramp_duration{0.1};

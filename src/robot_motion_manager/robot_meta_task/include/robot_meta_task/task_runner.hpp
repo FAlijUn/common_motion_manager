@@ -23,6 +23,7 @@ struct TaskContext
 {
   std::chrono::nanoseconds period{};
   std::string current_stage;
+  std::string failure_reason;
 };
 
 class TaskRunner

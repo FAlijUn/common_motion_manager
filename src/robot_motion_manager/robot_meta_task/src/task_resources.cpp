@@ -6,9 +6,34 @@
 
 namespace robot_meta_task
 {
+void TaskResources::connect_controller_switcher(const std::shared_ptr<robot_common::ControllerSwitcher>& switcher)
+{
+  switcher_ = switcher;
+  ++connection_version_;
+}
+
+robot_common::ControllerSwitchResult TaskResources::switch_controllers(
+    const robot_common::ControllerSwitchRequest& request)
+{
+  if(auto switcher = switcher_.lock())
+  {
+    return switcher->switch_controllers(request);
+  }
+  return { 0, robot_common::ControllerSwitchStatus::kFailed, "Controller switcher is not connected" };
+}
+
+std::optional<robot_common::ControllerSwitchResult> TaskResources::switch_result(std::uint64_t request_id) const
+{
+  if(auto switcher = switcher_.lock())
+  {
+    return switcher->switch_result(request_id);
+  }
+  return std::nullopt;
+}
+
 void TaskResources::connect_robot_state(std::shared_ptr<robot_common::RobotStateReader> reader)
 {
-  state_ = robot_common::RobotState(reader ? reader->joint_names().size() : 0);
+  state_ = reader ? reader->make_state() : robot_common::RobotState{};
   reader_ = std::move(reader);
   has_state_ = false;
   clear_motion_targets();
@@ -74,6 +99,8 @@ void TaskResources::zero_pending_targets()
 {
   for(std::size_t i = 0; i < pending_count_; ++i)
   {
+    pending_[i].control_mode = robot_common::ControlMode::kDirect;
+    pending_[i].minimum_duration = 0.0;
     for(auto& joint : pending_[i].joints)
     {
       joint.position = joint.velocity = joint.effort = joint.kp = joint.kd = 0.0;

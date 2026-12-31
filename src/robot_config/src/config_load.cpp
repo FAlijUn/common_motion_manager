@@ -29,6 +29,57 @@ YAML::Node read_yaml(const std::string& file)
   }
 }
 
+VirtualSupportSettings read_virtual_support(const YAML::Node& node, const std::string& file)
+{
+  const auto context = file + ": hardware.virtual_support";
+  if(!node.IsMap())
+  {
+    throw std::invalid_argument(context + " must be a mapping");
+  }
+  VirtualSupportSettings settings;
+  try
+  {
+    if(node["enabled"])
+    {
+      settings.enabled = node["enabled"].as<bool>();
+    }
+    if(node["body"])
+    {
+      settings.body = node["body"].as<std::string>("");
+      if(settings.body.find_first_not_of(" \t\r\n") == std::string::npos)
+      {
+        throw std::invalid_argument(context + ".body must name a body");
+      }
+    }
+    if(node["initial_lift_height"])
+    {
+      settings.initial_lift_height = node["initial_lift_height"].as<double>();
+      if(!std::isfinite(settings.initial_lift_height) || settings.initial_lift_height < 0.0)
+      {
+        throw std::invalid_argument(context + ".initial_lift_height must be finite and nonnegative");
+      }
+    }
+    const auto read_limit = [&](const char* key, std::optional<double>& limit) {
+      if(const auto value = node[key])
+      {
+        limit = value.as<double>();
+        if(!std::isfinite(*limit) || *limit <= 0.0)
+        {
+          throw std::invalid_argument(context + "." + key + " must be finite and positive");
+        }
+      }
+    };
+    read_limit("max_lift_speed", settings.max_lift_speed);
+    read_limit("max_force", settings.max_force);
+    read_limit("max_torque", settings.max_torque);
+  }
+  catch(const YAML::Exception& error)
+  {
+    throw std::invalid_argument(context + ": " + error.what());
+  }
+  return settings;
+}
+
 HardwareConfig read_hardware(const YAML::Node& hardware, const std::string& file)
 {
   if(!hardware.IsMap())
@@ -40,7 +91,57 @@ HardwareConfig read_hardware(const YAML::Node& hardware, const std::string& file
   {
     throw std::invalid_argument(file + ": expected a nonempty hardware.plugin");
   }
-  return {plugin.Scalar()};
+  HardwareConfig config{plugin.Scalar()};
+  if(const auto timeout = hardware["write_timeout"])
+  {
+    const double seconds = timeout.as<double>(0.0);
+    if(!std::isfinite(seconds) || seconds <= 0.0)
+    {
+      throw std::invalid_argument(file + ": hardware.write_timeout must be finite and positive");
+    }
+    config.write_timeout = seconds;
+  }
+  if(const auto frames = hardware["imu_frames"])
+  {
+    if(!frames.IsSequence())
+    {
+      throw std::invalid_argument(file + ": hardware.imu_frames must be a list of URDF link names");
+    }
+    std::unordered_set<std::string> seen;
+    for(const auto& frame : frames)
+    {
+      if(!frame.IsScalar() || frame.Scalar().empty() || frame.Scalar().find_first_of(" \t\r\n") != std::string::npos)
+      {
+        throw std::invalid_argument(file + ": invalid link name in hardware.imu_frames");
+      }
+      if(!seen.insert(frame.Scalar()).second)
+      {
+        throw std::invalid_argument(file + ": duplicate IMU frame: " + frame.Scalar());
+      }
+      config.imu_frames.push_back(frame.Scalar());
+    }
+  }
+  if(const auto rate = hardware["imu_rate"])
+  {
+    config.imu_rate = rate.as<double>(0.0);
+    if(!std::isfinite(config.imu_rate) || config.imu_rate <= 0.0)
+    {
+      throw std::invalid_argument(file + ": hardware.imu_rate must be finite and positive");
+    }
+  }
+  if(const auto delay = hardware["power_on_delay"])
+  {
+    config.power_on_delay = delay.as<double>(-1.0);
+    if(!std::isfinite(config.power_on_delay) || config.power_on_delay < 0.0)
+    {
+      throw std::invalid_argument(file + ": hardware.power_on_delay must be finite and nonnegative");
+    }
+  }
+  if(const auto support = hardware["virtual_support"])
+  {
+    config.virtual_support = read_virtual_support(support, file);
+  }
+  return config;
 }
 
 void read_trajectory(const YAML::Node& settings, const std::string& context, ControllerConfig& config)
@@ -50,15 +151,15 @@ void read_trajectory(const YAML::Node& settings, const std::string& context, Con
     const auto name = mode.as<std::string>("");
     if(name == "direct")
     {
-      config.control_mode = ControlMode::kDirect;
+      config.control_mode = robot_common::ControlMode::kDirect;
     }
     else if(name == "ruckig")
     {
-      config.control_mode = ControlMode::kRuckig;
+      config.control_mode = robot_common::ControlMode::kRuckig;
     }
     else if(name == "jtc")
     {
-      config.control_mode = ControlMode::kJtc;
+      config.control_mode = robot_common::ControlMode::kJtc;
     }
     else
     {
@@ -165,6 +266,10 @@ RobotConfig ConfigLoad::load_robot_config(const std::filesystem::path& path)
   if(const auto hardware = document["hardware"])
   {
     config.hardware = read_hardware(hardware, file);
+    if(config.hardware.virtual_support.enabled && config.base_type != BaseType::kFloating)
+    {
+      throw std::invalid_argument(file + ": hardware.virtual_support requires robot.base_type: floating");
+    }
   }
   if(const auto manager = document["controller_manager"])
   {
@@ -262,6 +367,40 @@ RobotGroups ConfigLoad::load_robot_groups(const std::filesystem::path& path)
       throw std::invalid_argument(file + ": invalid or duplicate controller/group: " + name);
     }
   }
+  if(const auto passthrough = document["passthrough_controllers"])
+  {
+    if(!passthrough.IsMap())
+    {
+      throw std::invalid_argument(file + ": expected a passthrough_controllers mapping");
+    }
+    std::unordered_set<std::string> routed;
+    for(const auto& entry : passthrough)
+    {
+      const auto name = entry.first.as<std::string>("");
+      const auto node = entry.second;
+      if(name.empty() || name.find_first_of("/ \t\r\n") != std::string::npos || controllers.count(name) ||
+         !node.IsMap() || !node["plugin"] || !node["plugin"].IsScalar() || node["plugin"].Scalar().empty() ||
+         node["plugin"].Scalar().find_first_of(" \t\r\n") != std::string::npos ||
+         !node["controllers"] || !node["controllers"].IsSequence() || node["controllers"].size() == 0)
+      {
+        throw std::invalid_argument(file + ": invalid passthrough controller: " + name);
+      }
+      PassThroughConfig config{node["plugin"].Scalar(), {}};
+      for(const auto& target : node["controllers"])
+      {
+        const auto controller = target.as<std::string>("");
+        if(!controllers.count(controller) || !routed.insert(controller).second)
+        {
+          throw std::invalid_argument(file + ": unknown or duplicate passthrough target: " + controller);
+        }
+        config.controllers.push_back(controller);
+      }
+      if(!result.passthrough_controllers.emplace(name, std::move(config)).second)
+      {
+        throw std::invalid_argument(file + ": duplicate passthrough controller: " + name);
+      }
+    }
+  }
   return result;
 }
 
@@ -332,15 +471,16 @@ ControllerConfig ConfigLoad::load_controller_config(const std::string& controlle
   if(document["defaults"]) read_settings(document["defaults"], "defaults");
   read_settings(controller, controller_name);
   const auto& trajectory = config.trajectory;
-  if(config.control_mode == ControlMode::kJtc && trajectory.duration <= 0)
+  if(config.control_mode == robot_common::ControlMode::kJtc && trajectory.duration <= 0)
   {
-    throw std::invalid_argument(context + ": jtc requires trajectory.duration");
+    throw std::invalid_argument(context + ": default jtc mode requires trajectory.duration");
   }
-  if(config.control_mode == ControlMode::kRuckig && config.max_velocity <= 0)
+  const bool needs_limits = config.control_mode == robot_common::ControlMode::kRuckig || trajectory.has_ruckig_limits();
+  if(needs_limits && config.max_velocity <= 0)
   {
     throw std::invalid_argument(context + ": ruckig requires a positive group max_velocity");
   }
-  if(config.control_mode == ControlMode::kRuckig &&
+  if(needs_limits &&
      (trajectory.max_velocity.empty() || trajectory.max_acceleration.empty() || trajectory.max_jerk.empty()))
   {
     throw std::invalid_argument(context + ": ruckig requires trajectory.max_velocity, max_acceleration and max_jerk");

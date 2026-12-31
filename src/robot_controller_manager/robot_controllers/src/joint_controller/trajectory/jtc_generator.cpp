@@ -1,8 +1,5 @@
 #include <robot_controllers/joint_controller/trajectory/trajectory_generator.hpp>
 
-#include <cmath>
-#include <stdexcept>
-
 namespace robot_controllers
 {
 namespace
@@ -12,12 +9,8 @@ class JtcGenerator final : public TrajectoryGenerator
 {
 public:
   explicit JtcGenerator(const robot_config::ControllerConfig& config)
-    : TrajectoryGenerator(config.joints.size()), duration_(config.trajectory.duration), curves_(config.joints.size())
+    : TrajectoryGenerator(config.joints.size()), curves_(config.joints.size())
   {
-    if(!std::isfinite(duration_) || duration_ <= 0)
-    {
-      throw std::invalid_argument("Invalid JTC segment duration");
-    }
   }
 
 private:
@@ -29,16 +22,21 @@ private:
     double cubic;
   };
 
-  double plan(std::span<const JointMotionState> start, std::span<const JointMotionState> goal) override
+  double plan(std::span<const JointMotionState> start, std::span<const JointMotionState> goal,
+              double duration) override
   {
+    if(duration <= 0.0)
+    {
+      return -1.0;
+    }
     for(std::size_t i = 0; i < curves_.size(); ++i)
     {
-      const double slope = (goal[i].position - start[i].position) / duration_;
+      const double slope = (goal[i].position - start[i].position) / duration;
       curves_[i] = { start[i].position, start[i].velocity,
-                     (3.0 * slope - 2.0 * start[i].velocity - goal[i].velocity) / duration_,
-                     (start[i].velocity + goal[i].velocity - 2.0 * slope) / (duration_ * duration_) };
+                     (3.0 * slope - 2.0 * start[i].velocity - goal[i].velocity) / duration,
+                     (start[i].velocity + goal[i].velocity - 2.0 * slope) / (duration * duration) };
     }
-    return duration_;
+    return duration;
   }
 
   void sample(double t, std::span<JointMotionState> state) override
@@ -52,7 +50,6 @@ private:
     }
   }
 
-  const double duration_;
   std::vector<Cubic> curves_;
 };
 }  // namespace

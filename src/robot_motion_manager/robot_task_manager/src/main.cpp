@@ -3,27 +3,25 @@
 
 #include <rclcpp/rclcpp.hpp>
 
-#include <stdexcept>
+#include <exception>
 
 int main(int argc, char** argv)
 {
-  const auto args = rclcpp::init_and_remove_ros_arguments(argc, argv);
+  rclcpp::init(argc, argv);
   int result = 0;
   try
   {
-    if(args.size() > 2)
-    {
-      throw std::invalid_argument("Usage: task_action_server [robot_config.yaml]");
-    }
-    robot_task_manager::RobotTaskManager manager(args.size() == 2 ? args[1] : "");
+    robot_task_manager::RobotTaskManager manager;
     if(manager.initialize_control() && manager.start())
     {
       auto server = std::make_shared<robot_task_manager::TaskActionServer>(manager);
-      RCLCPP_INFO(server->get_logger(), "Task action server ready on ~/execute_task");
-      rclcpp::spin(server);
+      rclcpp::executors::MultiThreadedExecutor exec;
+      exec.add_node(server);
+      RCLCPP_INFO(server->get_logger(), "Task action server ready on /robot_task_manager/execute_task");
+      exec.spin();
       manager.shutdown_control();
     }
-    else
+    else if(rclcpp::ok())
     {
       result = 1;
     }

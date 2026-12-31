@@ -2,18 +2,19 @@ defaults:
   ramp_duration: 0.0
   command_timeout: 0.02
 
-test_jtc:
+test_direct:
   joints: [elbow]
-  control_mode: jtc
-  trajectory: {duration: 0.1}
+  trajectory: {max_velocity: 1.0, max_acceleration: 4.0, max_jerk: 20.0}
 
 test_ruckig:
   joints: [elbow]
   control_mode: ruckig
   trajectory: {max_velocity: 1.0, max_acceleration: 4.0, max_jerk: 20.0}
 
-test_overshoot:
+test_direct_only:
+  joints: [elbow]
+
+test_jtc:
   joints: [elbow]
   control_mode: jtc
-  max_velocity: 0.1
   trajectory: {duration: 0.1}

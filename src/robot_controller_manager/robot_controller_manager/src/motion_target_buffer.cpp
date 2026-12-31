@@ -1,51 +1,26 @@
 #include "motion_target_buffer.hpp"
 
+#include <robot_motion_hardware/joint_command.hpp>
+
 #include <algorithm>
-#include <stdexcept>
+#include <cmath>
 #include <utility>
 
 namespace robot_controller_manager
 {
-MotionTargetBuffer::MotionTargetBuffer(hardware_interface::ResourceManager& hardware,
-                                       const std::vector<ControllerInfo*>& active)
+MotionTargetBuffer::MotionTargetBuffer(const std::vector<ControllerInfo*>& active)
 {
   Frame frame;
   for(const auto* info : active)
   {
-    if(info->target_joints.empty())
-    {
-      continue;
-    }
-    // A higher-level controller already owns this group. Never compete for part of its inputs.
-    const auto& keys = info->reference_interfaces;
-    if(std::any_of(keys.begin(), keys.end(),
-                   [&](const auto& key) { return hardware.command_interface_is_claimed(key); }))
-    {
-      continue;
-    }
-    if(keys.size() != info->target_joints.size() * robot_motion_hardware::kCommandFields.size())
-    {
-      throw std::runtime_error("Incomplete joint references for " + info->name);
-    }
     robot_common::MotionTarget layout{ info->name, {} };
-    Binding binding{ info->command_timeout, {} };
-    binding.references.reserve(keys.size());
     for(const auto& joint : info->target_joints)
     {
       layout.joints.push_back({ joint });
-      for(const auto& field : robot_motion_hardware::kCommandFields)
-      {
-        const auto key = info->name + "/" + joint + "/" + field.name;
-        if(keys[binding.references.size()] != key)
-        {
-          throw std::runtime_error("Expected joint reference " + key);
-        }
-        binding.references.push_back(hardware.claim_command_interface(key));
-      }
     }
-    frame.groups.emplace_back().commands.resize(layout.joints.size());
+    frame.groups.push_back({ false, layout });
     layout_.push_back(std::move(layout));
-    bindings_.push_back(std::move(binding));
+    bindings_.push_back({ info->command_timeout, info->supports_ruckig, info->jtc_duration });
   }
   buffer_.emplace(frame);
 }
@@ -69,21 +44,40 @@ bool MotionTargetBuffer::publish(const std::vector<robot_common::MotionTarget>& 
     {
       return false;
     }
-    auto& group = frame.groups[it - layout_.begin()];
-    if(group.selected)
+    const auto index = it - layout_.begin();
+    auto& group = frame.groups[index];
+    if(group.selected || !std::isfinite(target.minimum_duration) || target.minimum_duration < 0)
     {
       return false;
     }
+    if(target.control_mode)
+    {
+      switch(*target.control_mode)
+      {
+        case robot_common::ControlMode::kDirect:
+          break;
+        case robot_common::ControlMode::kRuckig:
+          if(!bindings_[index].supports_ruckig) return false;
+          break;
+        case robot_common::ControlMode::kJtc:
+          if(target.minimum_duration == 0.0 && bindings_[index].jtc_duration <= 0.0) return false;
+          break;
+        default:
+          return false;
+      }
+    }
     group.selected = true;
+    group.target.control_mode = target.control_mode;
+    group.target.minimum_duration = target.minimum_duration;
     for(std::size_t i = 0; i < target.joints.size(); ++i)
     {
       const auto& joint = target.joints[i];
-      auto& command = group.commands[i];
-      command = { joint.position, joint.velocity, joint.effort, joint.kp, joint.kd };
+      const robot_motion_hardware::JointCommand command{ joint.position, joint.velocity, joint.effort, joint.kp, joint.kd };
       if(joint.name != it->joints[i].name || !command.valid())
       {
         return false;
       }
+      group.target.joints[i] = joint;
     }
   }
   frame.stamp = std::chrono::steady_clock::now();
@@ -91,8 +85,9 @@ bool MotionTargetBuffer::publish(const std::vector<robot_common::MotionTarget>& 
   return open_.load();
 }
 
-void MotionTargetBuffer::apply_pending()
+void MotionTargetBuffer::acquire_pending() noexcept
 {
+  current_ = nullptr;
   // Replaying a previous frame would incorrectly refresh the controller watchdog.
   if(!open_.load() || !buffer_->try_acquire())
   {
@@ -107,28 +102,21 @@ void MotionTargetBuffer::apply_pending()
       return;  // Reject the whole snapshot before writing any group.
     }
   }
-  for(std::size_t i = 0; i < frame.groups.size(); ++i)
+  current_ = &frame;
+}
+
+const robot_common::MotionTarget* MotionTargetBuffer::current_target(std::size_t index) const noexcept
+{
+  if(!current_ || index >= current_->groups.size() || !current_->groups[index].selected)
   {
-    const auto& group = frame.groups[i];
-    if(!group.selected)
-    {
-      continue;
-    }
-    auto& references = bindings_[i].references;
-    std::size_t index = 0;
-    for(const auto& command : group.commands)
-    {
-      for(const auto& field : robot_motion_hardware::kCommandFields)
-      {
-        references[index++].set_value(command.*field.value);
-      }
-    }
+    return nullptr;
   }
+  return &current_->groups[index].target;
 }
 
 void MotionTargetBuffer::close() noexcept
 {
   open_ = false;
-  bindings_.clear();
+  current_ = nullptr;
 }
 }  // namespace robot_controller_manager

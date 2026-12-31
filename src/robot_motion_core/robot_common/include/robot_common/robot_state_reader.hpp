@@ -2,7 +2,6 @@
 
 #include <robot_common/robot_state.hpp>
 
-#include <algorithm>
 #include <stdexcept>
 #include <string>
 #include <unordered_map>
@@ -27,23 +26,32 @@ public:
     return indices_.at(name);
   }
 
-  // The caller owns the preallocated snapshot. Failed reads leave it unchanged.
+  // Allocate the caller's storage once when connecting to this reader.
+  RobotState make_state() const
+  {
+    return RobotState(joint_names_);
+  }
+
+  // Failed reads leave the last good snapshot intact.
   bool try_read(RobotState& output) noexcept
   {
-    if(output.joints.size() != joint_names_.size())
+    if(!matches_layout(output))
     {
       return false;
     }
     const auto* frame = try_acquire();
-    if(!frame || frame->joints.size() != joint_names_.size() ||
-       !std::all_of(frame->joints.begin(), frame->joints.end(), [](const JointState& joint) { return joint.valid(); }))
+    if(!frame || !matches_layout(*frame))
     {
       return false;
     }
-    output.sequence = frame->sequence;
-    output.stamp = frame->stamp;
-    std::copy(frame->joints.begin(), frame->joints.end(), output.joints.begin());
-    return true;
+    for(std::size_t i = 0; i < joint_names_.size(); ++i)
+    {
+      if(!frame->valid_joint(i))
+      {
+        return false;
+      }
+    }
+    return output.copy_values_from(*frame);
   }
 
 protected:
@@ -64,6 +72,12 @@ protected:
   virtual const RobotState* try_acquire() noexcept = 0;
 
 private:
+  bool matches_layout(const RobotState& state) const noexcept
+  {
+    return state.has_joint_count(joint_names_.size()) &&
+           (state.joints.name.empty() || state.joints.name == joint_names_);
+  }
+
   std::vector<std::string> joint_names_;
   std::unordered_map<std::string, std::size_t> indices_;
 };

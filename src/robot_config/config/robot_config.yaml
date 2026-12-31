@@ -6,6 +6,19 @@ robot:
 
 hardware:
   plugin: robot_motion_hardware/MujocoHardware  # pluginlib 注册名
+  write_timeout: 0.1  # 单位秒。硬件线程连续未收到新的 write() 帧时，采集实测关节位置并保持。
+  # IMU 安装坐标系，名称对应 URDF link。仅保留需要的项，省略或设为 [] 可禁用。
+  imu_frames: [imu_in_pelvis, imu_in_torso]
+  imu_rate: 200.0  # IMU 采样和发布频率，单位 Hz，与关节控制频率独立。
+  power_on_delay: 2.0  # MuJoCo 上电前的无驱动力矩仿真时长，单位秒。设为 0 或省略时立即上电。
+
+  virtual_support:
+    enabled: true  # MuJoCo 启动时自动挂接吊架。固定基座需关闭。
+    body: pelvis
+    initial_lift_height: 0.15  # 相对模型复位位置提升的高度，单位 m。
+    max_lift_speed: 0.1        # 参考高度变化速度上限，单位 m/s。
+    max_force: 900.0           # 支撑合力上限，单位 N。
+    max_torque: 150.0          # 姿态力矩上限，单位 N·m。
 
 controller_manager:
   update_rate: 500.0   # 控制线程频率，单位 Hz。500 Hz 对应 2 ms。

@@ -1,4 +1,5 @@
 #include <home/home.hpp>
+#include <common/switch_controllers.hpp>
 #include <robot_meta_task/task_factory.hpp>
 
 #include <ament_index_cpp/get_package_share_directory.hpp>
@@ -8,6 +9,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <set>
 #include <stdexcept>
 #include <unordered_set>
 #include <utility>
@@ -31,10 +33,15 @@ double positive(const YAML::Node& pose, const char* key)
   return value;
 }
 
-std::chrono::nanoseconds duration(const YAML::Node& pose, const char* key)
+std::chrono::nanoseconds duration(const YAML::Node& pose, const char* key, bool allow_zero = false)
 {
-  const auto seconds = positive(pose, key);
-  if(seconds < 1e-9 || seconds >= std::chrono::duration<double>(std::chrono::nanoseconds::max()).count())
+  const auto seconds = pose[key].as<double>();
+  if(allow_zero && seconds == 0.0)
+  {
+    return std::chrono::nanoseconds::zero();
+  }
+  if(!std::isfinite(seconds) || seconds < 1e-9 ||
+     seconds >= std::chrono::duration<double>(std::chrono::nanoseconds::max()).count())
   {
     throw std::invalid_argument(std::string("Invalid home duration: ") + key);
   }
@@ -103,6 +110,7 @@ struct HomeExecution
     JointMotion motion;
     const std::vector<JointTarget>& goal;
     std::vector<JointTarget> initial;
+    double minimum_duration{};
     bool active{};
   };
 
@@ -117,6 +125,23 @@ struct HomeExecution
     {
       throw std::runtime_error("Missing or stale robot state for Home");
     }
+  }
+
+  std::vector<std::string> required_controllers() const
+  {
+    // Only instantiated MoveToHome stages participate, including groups held during the first stage.
+    std::set<std::string> controllers;
+    for(const auto& [name, group] : groups)
+    {
+      const auto& target = pose.groups.at(name).controller;
+      const auto route = pose.passthrough_by_controller.find(target);
+      if(route == pose.passthrough_by_controller.end())
+      {
+        throw std::invalid_argument("Missing Home pass-through controller for " + target);
+      }
+      controllers.insert(route->second);
+    }
+    return { controllers.begin(), controllers.end() };
   }
 
   TaskResources& resources;
@@ -140,7 +165,8 @@ public:
     {
       throw std::invalid_argument("Unknown Home stage: " + stage_);
     }
-    for(const auto& group : stage->second)
+    minimum_duration_ = stage->second.minimum_duration;
+    for(const auto& group : stage->second.groups)
     {
       const auto& target = pose.groups.at(group);
       auto [entry, inserted] = execution_->groups.try_emplace(group, execution_->resources, target);
@@ -148,6 +174,7 @@ public:
       {
         throw std::invalid_argument("Duplicate group in Home tree: " + group);
       }
+      entry->second.minimum_duration = std::chrono::duration<double>(minimum_duration_).count();
       selected_.push_back(&entry->second);
     }
   }
@@ -177,7 +204,8 @@ private:
     // Refresh completed stages too, so their controller watchdogs remain armed.
     for(auto& [name, group] : execution_->groups)
     {
-      group.motion.command(group.active ? group.goal : group.initial);
+      group.motion.command(group.active ? group.goal : group.initial, execution_->pose.control_mode,
+                           group.minimum_duration);
     }
   }
 
@@ -204,6 +232,7 @@ private:
       }
       execution_->started = true;
     }
+    stage_start_ = execution_->elapsed;
     stable_ = std::chrono::nanoseconds::zero();
     at_goal_ = settled();
     command();
@@ -218,11 +247,11 @@ private:
     const bool ready = settled();
     stable_ = at_goal_ && ready ? stable_ + context_->period : std::chrono::nanoseconds::zero();
     at_goal_ = ready;
-    if(execution_->elapsed > pose.timeout || (execution_->elapsed == pose.timeout && stable_ < pose.settle_time))
+    const bool complete = execution_->elapsed - stage_start_ >= minimum_duration_ && stable_ >= pose.settle_time;
+    if(execution_->elapsed > pose.timeout || (execution_->elapsed == pose.timeout && !complete))
     {
       throw std::runtime_error("Home timed out during " + stage_);
     }
-    const bool complete = stable_ >= pose.settle_time;
     // Sequence starts the next stage in this tick. Let it fill the entire frame once.
     if(!complete || std::all_of(execution_->groups.begin(), execution_->groups.end(),
                                 [](const auto& entry) { return entry.second.active; }))
@@ -244,6 +273,8 @@ private:
   std::shared_ptr<HomeExecution> execution_;
   std::string stage_;
   std::vector<HomeExecution::Group*> selected_;
+  std::chrono::nanoseconds minimum_duration_{};
+  std::chrono::nanoseconds stage_start_{};
   std::chrono::nanoseconds stable_{};
   bool at_goal_{};
 };
@@ -280,6 +311,18 @@ HomePose load_home_pose(const urdf::Model& model, const std::filesystem::path& f
       throw std::invalid_argument("Expected nonempty home.stages");
     }
     HomePose pose;
+    if(const auto mode = home["control_mode"])
+    {
+      const auto name = mode.as<std::string>("");
+      if(name == "jtc")
+      {
+        pose.control_mode = robot_common::ControlMode::kJtc;
+      }
+      else if(name != "ruckig")
+      {
+        throw std::invalid_argument("home.control_mode must be ruckig or jtc");
+      }
+    }
     pose.position_tolerance = positive(home, "position_tolerance");
     pose.velocity_tolerance = positive(home, "velocity_tolerance");
     pose.settle_time = duration(home, "settle_time");
@@ -289,6 +332,13 @@ HomePose load_home_pose(const urdf::Model& model, const std::filesystem::path& f
       throw std::invalid_argument("Home settle time exceeds timeout");
     }
     const auto mapping = robot_config::ConfigLoad::load_robot_groups(directory / "robot_groups.yaml");
+    for(const auto& [name, route] : mapping.passthrough_controllers)
+    {
+      for(const auto& controller : route.controllers)
+      {
+        pose.passthrough_by_controller.emplace(controller, name);
+      }
+    }
     std::unordered_set<std::string> selected;
     if(const auto filter = home["groups"])
     {
@@ -310,11 +360,21 @@ HomePose load_home_pose(const urdf::Model& model, const std::filesystem::path& f
     {
       const auto key = stage.first.as<std::string>();
       auto [entry, inserted] = pose.stages.try_emplace(key);
-      if(!inserted || key.empty() || !stage.second.IsSequence())
+      // A sequence is the legacy form without a minimum duration.
+      const auto groups = stage.second.IsMap() ? stage.second["groups"] : stage.second;
+      if(!inserted || key.empty() || !groups.IsSequence())
       {
         throw std::invalid_argument("Invalid or duplicate Home stage: " + key);
       }
-      for(const auto& item : stage.second)
+      if(stage.second.IsMap() && stage.second["minimum_duration"])
+      {
+        entry->second.minimum_duration = duration(stage.second, "minimum_duration", true);
+      }
+      if(pose.control_mode == robot_common::ControlMode::kJtc && entry->second.minimum_duration.count() == 0)
+      {
+        throw std::invalid_argument("Home jtc requires a positive minimum_duration for " + key);
+      }
+      for(const auto& item : groups)
       {
         const auto name = item.as<std::string>();
         const auto group = mapping.groups.find(name);
@@ -331,7 +391,11 @@ HomePose load_home_pose(const urdf::Model& model, const std::filesystem::path& f
         load_group(model, name, group->second, controller, home["targets"][name], claimed, pose);
         if(pose.groups.contains(name))
         {
-          entry->second.push_back(name);
+          if(pose.control_mode == robot_common::ControlMode::kRuckig && !controller.trajectory.has_ruckig_limits())
+          {
+            throw std::invalid_argument("Home requires Ruckig limits for " + group->second.controller);
+          }
+          entry->second.groups.push_back(name);
         }
       }
     }
@@ -385,9 +449,9 @@ HomePose select_home_groups(HomePose pose, const nlohmann::json& parameters)
     }
   }
   std::erase_if(pose.groups, [&](const auto& entry) { return !selected.contains(entry.first); });
-  for(auto& [stage, names] : pose.stages)
+  for(auto& [key, stage] : pose.stages)
   {
-    std::erase_if(names, [&](const auto& name) { return !selected.contains(name); });
+    std::erase_if(stage.groups, [&](const auto& name) { return !selected.contains(name); });
   }
   return pose;
 }
@@ -398,6 +462,16 @@ std::unique_ptr<TaskRunner> build_home_tree(TaskResources& resources, HomePose p
   auto execution = std::make_shared<HomeExecution>(resources, std::move(pose));
   auto context = std::make_shared<TaskContext>();
   BT::BehaviorTreeFactory factory;
+  factory.registerSimpleAction("PrepareHome", [execution](BT::TreeNode& node) {
+    execution->require_feedback();
+    const auto output = node.setOutput("controllers", execution->required_controllers());
+    if(!output)
+    {
+      throw std::runtime_error(output.error());
+    }
+    return BT::NodeStatus::SUCCESS;
+  }, { BT::OutputPort<std::vector<std::string>>("controllers") });
+  register_switch_controllers(factory, resources, context);
   factory.registerNodeType<MoveToHome>("MoveToHome", context, execution);
   const auto tree = share() / "xml/home" / (tree_file.empty() ? "home.xml" : tree_file);
   auto runner = std::make_unique<TaskRunner>(factory, tree, std::move(context));

@@ -1,7 +1,16 @@
-<library path="joint_command_controller">
-  <class name="robot_controllers/JointCommandController"
-         type="robot_controllers::JointCommandController"
-         base_class_type="controller_interface::ChainableControllerInterface">
-    <description>Forward a group of joint targets, feedforward efforts and gains to hardware.</description>
-  </class>
-</library>
+<class_libraries>
+  <library path="joint_command_controller">
+    <class name="robot_controllers/JointCommandController"
+           type="robot_controllers::JointCommandController"
+           base_class_type="controller_interface::ChainableControllerInterface">
+      <description>Forward a group of joint targets, feedforward efforts and gains to hardware.</description>
+    </class>
+  </library>
+  <library path="pass_through_command_controller">
+    <class name="robot_controllers/PassThroughCommandController"
+           type="robot_controllers::PassThroughCommandController"
+           base_class_type="controller_interface::ControllerInterface">
+      <description>Forward fresh task targets to the selected joint controller references.</description>
+    </class>
+  </library>
+</class_libraries>

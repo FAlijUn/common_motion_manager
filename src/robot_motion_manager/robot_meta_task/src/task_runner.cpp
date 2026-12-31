@@ -32,6 +32,7 @@ TaskStatus TaskRunner::tick(std::chrono::nanoseconds period)
     return halt(TaskStatus::kFailed);
   }
   context_->period = period;
+  context_->failure_reason.clear();
   try
   {
     const auto result = tree_.tickExactlyOnce();
@@ -43,7 +44,7 @@ TaskStatus TaskRunner::tick(std::chrono::nanoseconds period)
     {
       return status_ = TaskStatus::kSucceeded;
     }
-    error_ = "Task tree did not complete successfully";
+    error_ = context_->failure_reason.empty() ? "Task tree did not complete successfully" : context_->failure_reason;
   }
   catch(const std::exception& error)
   {

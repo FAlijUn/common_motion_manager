@@ -4,21 +4,24 @@
 
 <div align="center">
 
-**用一条 ROS 2 Action 指令，让宇树 G1 在 MuJoCo 中完成分阶段回位。**
+**在 MuJoCo 中验证机器人业务流程，从下发任务到判断动作是否完成。**
 
-[快速开始](#快速开始)　·　[运行架构](#运行架构)　·　[模型与控制器](#模型与控制器)　·　[开发指南](#开发指南)
+[业务仿真指南](docs/README.md)　·　[快速开始](#快速开始)　·　[运行架构](#运行架构)　·　[模型与控制器](#模型与控制器)　·　[开发指南](#开发指南)
 
 </div>
 
 ## Common Motion Manager
 
-一个基于 **ROS 2 Humble 和 C++20** 的机器人运动控制框架。上层用行为树编排任务，中间层按关节组生成指令，底层在独立的 MuJoCo 仿真线程中计算关节力矩。当前以 **Unitree G1** 为参考机型，已接通 `home` 任务的提交、反馈、取消和结果返回。
+Common Motion Manager 是一个面向**机器人业务流程仿真与验证**的运动控制框架。业务程序通过 ROS 2 Action 提交任务、跟踪进度并处理结果。开发者可以在接入真机前，用同一套任务和控制代码反复验证动作顺序、完成条件、取消和异常处理。
+
+当前以 **Unitree G1 悬空回位（Home）** 为示例。MuJoCo 硬件插件自动挂接吊架并提升机器人，行为树负责安排上下半身回位，控制器驱动 MuJoCo 中的关节。框架基于 **ROS 2 Humble 和 C++20**，可在无图形窗口的环境中运行，也可通过 Studio 观察执行过程。
 
 | 想做什么 | 从哪里开始 |
 | --- | --- |
+| 验证业务程序怎样处理成功、取消和失败 | 按照[业务仿真指南](docs/README.md#验证业务分支)运行 Home 用例，核对 Action 反馈与结果 |
 | 改变回位顺序 | 编辑 [Home 行为树](src/robot_motion_manager/robot_meta_task/xml/home/home.xml)，组合上下半身子树 |
 | 从 29 个关节切换到 43 个关节 | 在 [机器人配置](src/robot_config/config/robot_config.yaml) 中选择双灵巧手，复用同一份本体 URDF |
-| 给不同关节组设置轨迹算法 | 在 [控制器配置](src/robot_config/config/unitree_g1/joint_command_controller_config.yaml) 中选择直通、Ruckig 或 JTC 插值 |
+| 给不同关节组设置轨迹算法 | 在 [控制器配置](src/robot_config/config/unitree_g1/joint_command_controller_config.yaml) 中设置直通、Ruckig 或 JTC 默认模式，上层可按组逐帧覆盖 |
 | 增加一个可调用的任务 | 向 [TaskFactory](src/robot_motion_manager/robot_meta_task/include/robot_meta_task/task_factory.hpp) 注册创建函数，复用同一个 Action 入口 |
 
 ## 快速开始
@@ -26,7 +29,7 @@
 以下示例在 **无图形窗口的 MuJoCo 仿真** 中运行。G1 先让双腿和腰部回位，同时保持双臂的初始姿态。下半身稳定后，双臂开始回位，双腿和腰部继续接收保持目标。
 
 > [!IMPORTANT]
-> 示例使用[固定基座配置](src/robot_motion_manager/robot_task_manager/test/control.yaml)模拟骨盆支撑。仓库默认配置为浮动基座，当前没有自主平衡控制器。Home 成功后停止刷新目标，持续保持姿态需要后续控制器接管。
+> [G1 默认配置](src/robot_config/config/robot_config.yaml) 使用浮动基座和[虚拟吊架](src/robot_motion_hardware/README.md#虚拟吊架-virtualsupport)。任务节点加载 `MujocoHardware` 后，插件会自动挂接吊架，将浮动基座从复位位置提升 0.15 m。关节自然下垂，仿真运行 2 秒后自动上电保持。Home 全程由吊架支撑。当前没有自主平衡控制器，关闭吊架时请同时将 `robot.base_type` 改为 `fixed` 或另行提供支撑。
 
 ### 1. 准备环境
 
@@ -46,7 +49,7 @@ cd common_motion_manager
 - [cuRobo C++ 运行库](src/robot_motion_core/third_party/curobo_cpp_runtime/CMakeLists.txt) 需要 CUDA Toolkit 12.3 或更高版本及 Warp 原生头文件。默认查找 `/opt/curobo-warp/warp/native/builtin.h`，CUDA 架构默认值为 `120`。其他 GPU 请按实际环境设置 `CUDAARCHS`。模型库同时链接 MoveIt 与 cuRobo，选择 MoveIt 仍需构建 cuRobo 依赖。
 - [关节控制器](src/robot_controller_manager/robot_controllers/CMakeLists.txt) 需要 Ruckig。仓库已提供 [BehaviorTree.CPP](src/robot_motion_manager/third_party) 的 x86_64 和 ARM64 预编译库。
 
-如果本机已有开发镜像 `control-framework-dev:humble-cu132`，可在仓库根目录运行以下命令。仓库未附带该镜像的构建脚本。
+如果本机已有开发镜像 `control-framework-dev:humble-cu132`，可在仓库根目录运行以下命令。实时窗口需要 X11、Vulkan 和 [Studio 4.2 C++ 库](docker/studio/CMakeLists.txt)。建议用[配套 Compose 配置](docker/compose.yaml)构建镜像并挂载显示器。
 
 ```bash
 docker run --rm -it --name cmm-dev --gpus all \
@@ -68,8 +71,8 @@ colcon build --packages-up-to robot_task_manager robot_motion_rviz robot_motion_
   --parallel-workers 3 --cmake-args -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=ON
 source install/setup.bash
 
-ros2 run robot_task_manager task_action_server \
-  src/robot_motion_manager/robot_task_manager/test/control.yaml
+# 要观察下垂过程，可先在另一个终端启动 ros2 run robot_motion_mujoco mujoco_viewer
+ros2 run robot_task_manager robot_task_manager_node
 ```
 
 ### 3. 发送 Home 目标
@@ -145,24 +148,27 @@ flowchart TB
 | `unitree_g1_rubber` | 双固定橡胶手 | 29 | 5 |
 | `unitree_g1` | 双灵巧手，每手 7 个关节 | 43 | 7 |
 
-修改默认配置后执行 `colcon build --packages-select robot_config`，再重启预览。快速开始的服务端显式使用固定基座示例文件，修改默认配置不会替换该启动参数。
+服务端和预览程序都读取已安装的 `robot_config.yaml`。修改配置后执行 `colcon build --packages-select robot_config`，再重启相应进程。
 
 ```bash
 # 无显示器时检查装配结果和 MuJoCo 模型维度
 ros2 run robot_motion_mujoco model_preview
 
-# 在有图形环境的终端任选一个查看器
+# 实时观察任务服务端运行的 Home
+ros2 run robot_motion_mujoco mujoco_viewer
+
+# 独立检查装配结果
 ros2 launch robot_motion_rviz display.launch.py
 ros2 launch robot_motion_mujoco display.launch.py
 ```
 
-[RViz](src/robot_motion_rviz) 用于检查 URDF 和 TF。[MuJoCo 查看器](src/robot_motion_mujoco) 启动独立仿真实例。两者均不会实时显示上面 Action 服务端正在执行的 Home 动作。
+[MuJoCo Studio 4.2 实时窗口](src/robot_motion_mujoco) 订阅 `/mujoco/state`，可在任务执行前后单独打开或关闭。默认的 MuJoCo Studio 预览和 [RViz](src/robot_motion_rviz) 仍用于独立检查模型。
 
 ## 开发指南
 
 - **增加任务**　参考 [Home 注册实现](src/robot_motion_manager/robot_meta_task/plugin/src/home/home.cpp)，通过 `register_task(name, creator)` 注册创建函数，在 [RobotTaskManager](src/robot_motion_manager/robot_task_manager/src/robot_task_manager.cpp) 初始化时装入工厂。每次请求创建一个新的 `TaskRunner`。
-- **调整目标与到位判定**　编辑 [home.yaml](src/robot_motion_manager/robot_meta_task/config/unitree_g1/home.yaml)。默认两个阶段分别需要连续稳定 0.2 秒，共用 8 秒超时。
-- **调整控制器**　[robot_groups.yaml](src/robot_config/config/unitree_g1/robot_groups.yaml) 管理控制器实例、插件和启动选择。[关节控制器配置](src/robot_config/config/unitree_g1/joint_command_controller_config.yaml) 提供 Ruckig 和 JTC 参数示例。
+- **调整目标与到位判定**　编辑 [home.yaml](src/robot_motion_manager/robot_meta_task/config/unitree_g1/home.yaml)。`home.control_mode` 可选 `ruckig` 或 `jtc`。上下半身每阶段默认最短 3 秒，需连续稳定 0.2 秒，共用 15 秒超时。
+- **调整控制器**　[robot_groups.yaml](src/robot_config/config/unitree_g1/robot_groups.yaml) 管理控制器实例、插件和启动选择。[关节控制器配置](src/robot_config/config/unitree_g1/joint_command_controller_config.yaml) 设置默认模式和 Ruckig 运动约束。
 
 在工作区根目录运行任务与 Action 集成测试。
 

@@ -1,0 +1,8 @@
+<root BTCPP_format="4" main_tree_to_execute="SwitchTest">
+  <BehaviorTree ID="SwitchTest">
+    <Sequence>
+      <SwitchControllers name="release" deactivate="waist_controller;lower_body_passthrough_controller"/>
+      <SwitchControllers name="restore" activate="lower_body_passthrough_controller;waist_controller"/>
+    </Sequence>
+  </BehaviorTree>
+</root>

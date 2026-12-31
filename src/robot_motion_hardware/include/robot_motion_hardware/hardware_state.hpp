@@ -1,35 +1,18 @@
 #pragma once
 
-#include <chrono>
-#include <cmath>
-#include <cstddef>
-#include <cstdint>
-#include <vector>
+#include <robot_common/state_frame.hpp>
 
 namespace robot_motion_hardware
 {
-struct JointState
+// Feedback in HardwareInfo::joints order, stamped at sampling or reception.
+struct HardwareState : robot_common::StateFrame
 {
-  double position{};
-  double velocity{};
-  double effort{};  // Measured or simulated joint effort.
-
-  bool valid() const noexcept
-  {
-    return std::isfinite(position) && std::isfinite(velocity) && std::isfinite(effort);
-  }
-};
-
-// One complete feedback sample in HardwareInfo::joints order.
-struct HardwareState
-{
-  HardwareState() = default;
-  explicit HardwareState(std::size_t joint_count) : joints(joint_count)
+  explicit HardwareState(std::size_t joint_count = 0) : StateFrame(joint_count)
   {
   }
 
-  std::uint64_t sequence{};
-  std::chrono::steady_clock::time_point stamp{};  // Host time of sampling or reception.
-  std::vector<JointState> joints;
+  explicit HardwareState(const std::vector<std::string>& names) : StateFrame(names)
+  {
+  }
 };
 }  // namespace robot_motion_hardware

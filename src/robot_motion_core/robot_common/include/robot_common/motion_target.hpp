@@ -1,5 +1,8 @@
 #pragma once
 
+#include <robot_common/control_mode.hpp>
+
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -20,6 +23,9 @@ struct MotionTarget
 
   std::string controller;
   std::vector<Joint> joints;
+  // Per-frame override. Omit to use the controller's configured default.
+  std::optional<ControlMode> control_mode{};
+  double minimum_duration{};  // Seconds: lower bound for Ruckig, segment duration for JTC.
 };
 
 // One task-side producer. A publisher belongs to one controller run only.

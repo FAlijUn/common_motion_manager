@@ -44,8 +44,9 @@ const auto waist = resources.joint_index("waist_yaw_joint");
 const auto* state = resources.read_state();
 if(state && !state->is_stale(std::chrono::milliseconds(100)))
 {
-  const auto& joint = state->joints[waist];
-  // 本轮可读取 joint.position、joint.velocity、joint.effort。
+  const double position = state->joints.position[waist];
+  const double velocity = state->joints.velocity[waist];
+  const double effort = state->joints.effort[waist];
 }
 ```
 
@@ -68,11 +69,13 @@ if(state && !state->is_stale(std::chrono::milliseconds(100)))
 重新启动后需要获取新的发布端并重新连接。连接操作和发布操作应串行执行。
 
 `layout()` 给出可写的控制器实例名和组内关节顺序，数值字段初始为零，不代表机器人当前姿态。
-通道只申领已激活的 `robot_controllers/JointCommandController` 的空闲引用。
-若某个组的任一引用已被上层控制器申领，整个组都会从模板中排除。
+只有配置给透传实例且随启动激活的关节组会出现在模板中。任务仍使用 `waist_controller` 等下游实例名。
+`MotionTargetBuffer` 校验目标并交换快照，不持有硬件接口。每个 `PassThroughCommandController`
+通过管理器申领所属关节组的全部引用。任一引用冲突时启动失败，已申领的接口随回滚释放。
 
 - 同一任务线程的节点分别调用 `resources.add_motion_target(target)`，每次添加一个组。每组按模板顺序提供全部关节，
   每个关节填写 `position`、`velocity`、`effort`（前馈力矩）、`kp` 和 `kd`。
+  可选的组级 `control_mode` 和 `minimum_duration` 与关节指令在同一帧传递。新帧省略模式时使用该组 YAML 默认值。
 - 宿主在一次 tick 后调用一次 `resources.publish()`，将所有组作为一帧提交。无论发布成功还是被拒绝，都会清空暂存目标。
   运行中的 Home 取消或失败时，仍需发布节点暂存的清零指令。仅在需要丢弃整帧时调用 `resources.clear_motion_targets()`。
 - 未连接、空帧、未知或重复的组、关节缺失或顺序错误、非有限数值和负增益会返回 `false`，不会覆盖待消费的有效帧。
@@ -128,14 +131,26 @@ groups:
 `optional` 决定整组关节未装配时能否跳过加载。`activate_on_start` 决定加载成功后是否将实例名加入
 `initial_active_controllers_`，两个字段均默认为 `false`。关闭初始激活的控制器仍会加载和配置。
 
-G1 默认选中全部已装配的组。无末端或装配橡胶手时名单有 5 个实例，装配双灵巧手时有 7 个。
+在同一个文件的 `passthrough_controllers` 下配置透传实例。每个下游控制器只能出现一次。
+关闭启动激活的组和未装配的可选组会被过滤，透传实例没有可用下游时跳过加载。
+未配置透传的关节组不接收任务目标。
+
+```yaml
+passthrough_controllers:
+  lower_body_passthrough_controller:
+    plugin: robot_controllers/PassThroughCommandController
+    controllers: [left_leg_controller, right_leg_controller, waist_controller]
+```
+
+G1 默认选中全部已装配的组。无末端或装配橡胶手时加载 5 个关节控制器和 2 个透传实例，
+装配双灵巧手时加载 7 个关节控制器和 3 个透传实例。
 重新初始化时根据当前机型和装配情况重新生成名单。`robot_config.yaml` 无需重复列出控制器名称。
 `start()` 每次都按初始名单激活。空名单允许启动硬件读写循环，所有控制器保持 `INACTIVE`。
-目前的组按组名遍历，尚未按级联依赖自动排序。
+关节控制器先激活，透传实例后激活。停用和更新都按相反顺序执行。
 
 旧配置中的 `type: joint` 需替换为 `plugin`。管理器根据 pluginlib 中的注册信息选择普通控制器
 `ControllerInterface` 或级联控制器 `ChainableControllerInterface` 的加载器。插件名未注册或同时匹配两种基类时，
-初始化失败。两类插件目前都按实例名从 `joint_command_controller_config.yaml` 读取关节列表，用于匹配装配后的模型。
+初始化失败。关节组按实例名从 `joint_command_controller_config.yaml` 读取关节列表，透传实例复用下游关节布局。
 
 管理器按实例名索引 [ControllerInfo](include/robot_controller_manager/controller_info.hpp)，通过
 `ControllerInterfaceBase` 持有两类控制器。生命周期状态直接从 `controller->get_state()` 读取。
@@ -147,7 +162,7 @@ G1 默认选中全部已装配的组。无末端或装配橡胶手时名单有 5
 | `reference_interfaces` | 注册成功的级联引用接口名，停机后保留，移除注册时清空。普通控制器始终为空 |
 | `target_joints`、`command_timeout` | 任务侧可写的关节顺序和目标超时时间，来自关节控制器配置 |
 
-| G1 末端 | 控制器实例 |
+| G1 末端 | 底层关节控制器 |
 |---|---|
 | 无末端或橡胶手 | 左右腿、腰部、左右臂，共 5 个 |
 | 双灵巧手 | 加上左右手，共 7 个 |
@@ -196,7 +211,8 @@ G1 默认选中全部已装配的组。无末端或装配橡胶手时名单有 5
 
 管理器内部可单独激活和停用一个已配置的控制器。生命周期状态以 `controller->get_state()` 为准。
 管理器在生命周期切换时按实际激活顺序维护 `active_controllers_`。列表保存指向 `controllers_` 中
-`ControllerInfo` 的非拥有指针。控制循环执行期间列表保持不变，所有控制器退出激活状态后才可清空注册表。
+`ControllerInfo` 的非拥有指针。运行时只有控制线程能在 `read()` 与 `update()` 之间修改列表，
+所有控制器退出激活状态后才可清空注册表。
 
 | 内部调用 | 执行顺序 |
 |---|---|
@@ -213,7 +229,8 @@ G1 默认选中全部已装配的组。无末端或装配橡胶手时名单有 5
 
 ## 批量控制器生命周期
 
-管理器内部用同一份实例名列表执行两种操作。调用方按下层到上层排列依赖，管理器按列表顺序激活，按逆序停用。
+启动与批量操作共用[级联依赖排序](src/controller_dependencies.cpp)。调用方可以按任意顺序传入有显式依赖的实例。
+管理器先激活提供引用的下层控制器，先停用使用引用的上层控制器。没有依赖约束时，批量激活沿用输入顺序，批量停用沿用输入逆序。
 例如，G1 下半身可以单独作为一批。
 
 ```cpp
@@ -237,6 +254,79 @@ return deactivate_controllers(lower);
 批量方法会分配内存并调用生命周期回调。`start()` 在创建控制线程前执行批量激活。
 停机时单独处理各控制器，避免触发批量停用失败时的恢复逻辑。
 
+## 运行时切换接口
+
+[controller_switcher.hpp](../../robot_motion_core/robot_common/include/robot_common/controller_switcher.hpp) 定义任务线程使用的切换接口、请求和结果。
+`RobotControllerManager` 实现该接口，任务通过 `TaskResources` 调用。
+`switch_controllers(request)` 接收同一次切换中需要激活和停用的控制器实例名，立即返回结果快照。
+`request_id == 0` 表示提交被拒绝，调用方可读取 `message`，无需继续查询。
+
+受理后返回非零 `request_id` 和 `kPending`。任务线程可在后续 tick 调用 `switch_result(request_id)` 查询。
+`kPending` 和 `kRunning` 表示尚未结束，`kSucceeded` 和 `kFailed` 为终态。
+同一时刻只允许一个请求待处理或执行。忙时拒绝新请求，不覆盖原计划。
+终态可重复查询，直到下一次受理成功。被拒绝的提交不影响前一次结果。
+ID 为零、未知或已过期时返回 `std::nullopt`。同一管理器重启后继续分配新的 ID。
+
+提交时，管理器先检查运行状态，再由任务线程调用 `prepare_switch_plan()`，其中先执行 `validate_switch_request()`。
+激活和停用名单至少有一项，实例名必须非空、已加载、没有重复且不能同时出现在两个名单中。
+仅允许 `ACTIVE` 和 `INACTIVE` 状态。已处于目标状态的条目通过校验。
+校验失败时 `message` 返回具体原因。校验不执行生命周期回调，也不申领或释放接口。
+
+直接调用 C++ 接口时，`ControllerSwitchRequest::auto_deactivate` 默认为 `false`，指令接口冲突会导致请求被拒绝。
+行为树的 [SwitchControllers](../../robot_motion_manager/robot_meta_task/README.md#在行为树中只指定目标控制器) 省略 `deactivate` 时会开启自动交接。
+任务线程汇总待激活控制器通过 `INDIVIDUAL` 声明的指令接口，与运行中控制器实际持有的接口逐一匹配。
+只有原控制器的全部指令接口都有人接管时，才会将其加入停用名单。若只覆盖部分接口，拒绝整次切换并报告缺少接管的接口。
+显式停用名单优先。共享状态接口和 `ALL` 不触发自动停用。自动生成的计划仍须通过依赖排序与接口冲突检查。
+
+校验通过后，管理器生成内部的 `ControllerSwitchPlan`，其中的指针引用本次运行已加载的 `ControllerInfo`。
+`build_switch_order()` 用完整的已注册引用接口名称匹配命令接口。普通硬件接口和共享状态接口不产生级联依赖。
+管理器用 Kahn 算法排序，同时满足条件的节点优先选原名单中靠前的节点。
+
+| 计划字段 | 顺序 | 三级级联示例 |
+|---|---|---|
+| `activate` | 下层提供者先激活 | `motor → arm → planner` |
+| `deactivate` | 上层使用者先停用 | `planner → arm → motor` |
+| `next_active_controllers` | 保留继续运行的实例，再追加按依赖排序的新实例 | 更新时逆序执行，`planner → arm → motor` |
+
+在上例中，`planner` 需要 `arm/target`，`arm` 需要 `motor/target`。
+即使按 `planner, motor, arm` 提交，也会先激活 `motor`。
+如果提供者既未在运行也不在激活名单中，或者停用提供者会影响继续运行的使用者，管理器拒绝请求并指出引用接口。
+自引用和循环依赖会返回环路中的实例名。未选中的控制器不参与排序。
+生成计划不修改实际激活列表。校验失败时清空计划，避免复用上一次的结果。
+
+`validate_switch_interfaces()` 在任务线程中预演接口交接。现有借用以 `ControllerInfo` 记录的实际接口为准，
+包括已预分配给未激活控制器的接口。仅本次实际停用的控制器会让出命令接口。
+若停用的控制器仍有引用被占用，或者两个实例需要独占同一个命令接口，整份计划被拒绝。
+外部借用同样会阻止接管。状态接口允许共享，但必须可用。
+
+计划按拓扑顺序模拟激活，先检查当前实例的接口需求，再开放它的级联引用。
+新实例通过 `INDIVIDUAL` 指定需要的引用，`NONE` 不占用接口。
+`ALL` 仅在模拟申领时按当时可用的接口展开，不会自动依赖尚未激活的提供者。
+需要固定级联关系时请显式声明引用。预检不会预留接口，实际交接时仍需处理申领失败。
+
+任务线程在单个槽位中准备计划，通过原子状态的 release/acquire 操作与控制线程交接所有权。
+提交时用 CAS 独占槽位进入 `kPreparing`，校验失败会恢复之前的状态。停机先禁止新请求，
+仅在退出清理时等待正在进行的校验结束，避免同时拆卸控制器。控制循环无请求时只读一次原子状态。
+有请求时，控制线程只消费一次计划并写回终态。它不取校验锁、不复制或释放计划，也不构造结果消息。
+退出循环时仍未处理的请求会以 `kFailed` 结束，重启后不会重放。
+
+### 执行与回滚
+
+`execute_switch_plan()` 和启动批量操作共用单控制器生命周期逻辑。运行时计划保存校验通过的接口名称、
+原接口借用名单和原激活顺序。控制线程按以下顺序执行。
+
+1. 从上层到下层停用本次退出的实例。停用回调完成后释放命令和状态接口。
+2. 从下层到上层激活新实例。按预检顺序申领接口，激活成功后开放该实例的级联引用。
+3. 确认实际激活名单和顺序与计划一致，返回 `kSucceeded`。无需变更的请求也返回成功。
+   本周期随后的 `update()` 使用新名单。成功仅表示生命周期和接口交接完成，不代表硬件已执行新指令。
+
+若发生接口冲突或回调拒绝切换，按相反顺序撤销已经完成的操作。恢复原接口和原更新顺序后，
+请求返回 `kFailed`，原控制链继续运行。无法恢复或发生未处理异常时，跳过本轮更新和写入并停止控制循环。
+回滚无法恢复插件内部已清零的命令和轨迹。切换不会改变下一次启动的默认控制器名单。
+
+原子槽位负责跨线程传递。生命周期回调、接口申领和释放仍可能加锁或分配内存。
+500 Hz 的周期预算为 2 ms，使用真机前需测量目标平台上的切换耗时和最坏周期延迟。
+
 ## 控制循环
 
 控制线程由 `rclcpp::WallRate` 调度。每轮开始时用 `RCL_STEADY_TIME` 采样一次，同一轮的
@@ -244,8 +334,9 @@ return deactivate_controllers(lower);
 每次启动的首轮使用配置周期，之后使用本轮与上轮开始时刻的实际间隔。系统时间调整和 ROS 仿真时间跳变不会改变该间隔。
 
 1. `read()` 调用 `ResourceManager::read()` 获取硬件反馈，成功后通过 `RobotStateBuffer` 发布整机状态。
-2. `update()` 先将新目标写入已申领的级联引用，再按激活顺序的逆序，串行调用每个已激活控制器的 `update(time, period)`。
-3. 所有更新成功后，`write()` 调用 `ResourceManager::write()` 统一提交命令。激活名单为空时仍执行硬件读写。
+2. `process_switch_request()` 取出并执行至多一份切换计划。读取硬件失败时跳过此步骤。
+3. `update()` 从三缓冲获取一次本周期快照，再逆序更新已激活的控制器。透传实例读取同一帧，分别写入各自下游的级联引用。
+4. 所有更新成功后，`write()` 调用 `ResourceManager::write()` 统一提交命令。激活名单为空时仍执行硬件读写。
 
 级联控制器按下层到上层激活，更新时先执行上层，再由下层读取本周期的引用值并写入关节命令。
 调度时直接遍历指针列表，无需按名称查找控制器或重新查询生命周期状态。当前所有激活的控制器共用管理器频率。

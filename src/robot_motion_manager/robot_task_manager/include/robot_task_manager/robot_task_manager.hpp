@@ -29,7 +29,7 @@ public:
   explicit RobotTaskManager(const std::filesystem::path& config_path = {});
   ~RobotTaskManager();
 
-  // Call after ROS initialization. Success connects both channels, without waiting for the first state.
+  // Connect state, motion targets and controller switching without waiting for the first state.
   bool initialize_control();
   void shutdown_control();
 
@@ -85,7 +85,7 @@ private:
 
   robot_config::RobotConfig config_;
   std::unique_ptr<robot_model_interface::RobotModelInterface> model_;
-  std::unique_ptr<robot_controller_manager::RobotControllerManager> controller_manager_;
+  std::shared_ptr<robot_controller_manager::RobotControllerManager> controller_manager_;
   robot_meta_task::TaskResources resources_;
   std::unique_ptr<robot_meta_task::TaskFactory> task_factory_;
   std::mutex task_mutex_;

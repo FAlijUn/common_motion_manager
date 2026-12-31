@@ -1,4 +1,20 @@
-# JointCommandController
+# 关节控制器与任务目标透传
+
+## PassThroughCommandController
+
+`robot_controllers/PassThroughCommandController` 是普通的 `controller_interface::ControllerInterface` 插件。
+在 [robot_groups.yaml](../../robot_config/config/unitree_g1/robot_groups.yaml) 的 `passthrough_controllers` 中为每个实例配置下游控制器。
+管理器在激活前注入同一个只读目标通道，按关节顺序申领下游引用，停用后归还。
+
+```text
+Home → TaskResources → MotionTargetBuffer → PassThroughCommandController → JointCommandController → Hardware
+```
+
+透传实例仅转发本周期选中的组，传递五个关节字段和组级 `control_mode`、`minimum_duration`。
+同一个控制周期内，下游按目标执行轨迹生成和限幅。没有新帧时透传实例不写入引用，避免刷新下游超时计时器。
+下身、双臂和可选双手共享一次读帧，实例之间不竞争三缓冲。
+
+## JointCommandController
 
 `robot_controllers/JointCommandController` 是 ROS 2 Humble 的
 `controller_interface::ChainableControllerInterface` 插件。每个实例独占一个关节组的五个命令接口，
@@ -51,16 +67,15 @@ waist_controller:
 
 ## 选择轨迹生成算法
 
-在各组的 `joints` 同级配置 `control_mode`。所有组默认使用 `direct`，更换模式后需重新初始化。
-[控制器](src/joint_controller/joint_command_controller.cpp) 通过
-[TrajectoryGenerator](include/robot_controllers/joint_controller/trajectory/trajectory_generator.hpp)
-为每个关节组创建独立实例。
+`control_mode` 是默认值。组内设置优先于 `defaults`，上层的 `MotionTarget::control_mode` 只覆盖本次提交的组目标。
+下一帧省略模式时恢复配置值。没有新帧时继续执行上一帧，直到触发超时。
+控制器始终绑定每个关节的位置和速度反馈，可在激活期间切换模式。
 
-| 模式 | 位置与速度的处理 | 需要的状态接口 |
-| --- | --- | --- |
-| `direct` | 按上层给定的时序下发，适合 WBC、行走策略和已规划的轨迹 | 无 |
-| `ruckig` | 使用 [Ruckig](https://github.com/pantor/ruckig) 按各轴速度、加速度和加加速度上限同步规划 | 每关节的 position、velocity |
-| `jtc` | 使用 [ROS 2 Humble JTC 默认样条](https://control.ros.org/humble/doc/ros2_controllers/joint_trajectory_controller/doc/trajectory.html) 中提供位置和速度时的三次 Hermite 插值，按给定时长运行 | 每关节的 position、velocity |
+| 模式 | 处理方式 |
+| --- | --- |
+| `direct` | 按上层给定的时序下发，适合 WBC、行走策略和已规划的轨迹 |
+| `ruckig` | 由 [Ruckig](https://github.com/pantor/ruckig) 在速度、加速度和加加速度限制内同步规划 |
+| `jtc` | 按指定时长对起终点位置和速度做三次 Hermite 插值，不自动限制加速度和加加速度 |
 
 以下片段可合并到已有控制器条目中，保留原有 `joints`。参数仅用于演示，需根据设备限值调整。
 
@@ -71,19 +86,14 @@ left_arm_controller:
     max_velocity: [1.5, 1.5, 1.5, 1.5, 1.0, 1.0, 1.0]
     max_acceleration: 3.0
     max_jerk: 12.0
-
-waist_controller:
-  control_mode: jtc
-  trajectory:
-    duration: 0.5
 ```
 
 - Ruckig 三个上限均必填。每项可用一个正数或与 `joints` 顺序一致的数组，G1 的单位依次为 rad/s、rad/s²、rad/s³。
   规划速度还受组级 `max_velocity` 约束。同步范围限于当前组。
-- JTC 使用单段起止位置和速度，`trajectory.duration` 为正数，单位秒。五参数接口没有目标加速度，
-  因此只实现三次样条分支，不启动 JTC 节点或 Action。该算法不自动限制加速度和加加速度。
-- 两种生成器在首帧和超时恢复时使用实测位置和速度，初始加速度设为零。目标变化时从上一周期轨迹状态重新规划。
-  相同位置和速度的完整帧仅刷新超时并更新前馈与增益。到达终点后保持目标值，静止目标请填写零速度。
+- 启动时按配置预先创建生成器。未配置三项约束的直通组不能切换到 Ruckig。
+- `jtc` 使用项目内置的插值器。控制器默认使用 `jtc` 时须配置正数 `trajectory.duration`。Home 直接指定每段时长，使用默认直通的控制器即可。
+- 从直通进入轨迹模式或超时后恢复时，以实测位置、速度和零加速度为起点。在两种轨迹模式间切换、改变目标或时长时，从上一采样状态重新规划。
+  重复目标只刷新超时和前馈、增益。切回直通时，指令连续性由上层保证。
 - `command_timeout` 对所有模式有效。轨迹长于超时时间时，上游需要定期重发完整目标，
   例如在默认 100 ms 超时下每 20 ms 重发。规划失败或采样超出组级位置、速度上限时整组清零并返回错误。
 
@@ -94,7 +104,9 @@ waist_controller:
 
 - 控制器仅支持级联模式。配置后导出 `<controller>/<joint>/<field>`，例如
   `left_arm_controller/left_elbow_joint/kp`。宿主必须在激活前调用 `set_chained_mode(true)`，否则激活失败。
-  每次发出新指令都需完整写入组内所有字段，包括值未改变的字段。控制器消费后会重置引用，
+  在关节字段之后还有两个可选组级引用，分别为 `<controller>/control_mode`（0 直通，1 Ruckig，2 JTC）和
+  `<controller>/minimum_duration`（秒，Ruckig 的最短时长或 JTC 的固定时长。0 表示 Ruckig 不指定最短时间、JTC 使用配置时长）。二者不占用硬件接口。
+  每次发出新指令都需完整写入所有关节字段，包括值未改变的字段。控制器消费后会重置引用，
   没有新帧时继续采样当前轨迹或保持直通目标，直至超时。上游更新频率可以低于底层控制频率。
 - 每周期执行 `hardware.read()`、上层控制器更新、各关节组 `update()`、一次 `hardware.write()`。
   传入实际控制周期，当前 MuJoCo 步长为 2 ms。

@@ -16,6 +16,7 @@ TEST(MujocoModel, LoadsConfiguredGeometryAndStepsWithGravityAndContacts)
         {tool == "none" ? "moveit" : "curobo", "unitree_g1", tool, robot_model_interface::BaseType::kFloating});
     robot_mujoco_model::MujocoModel scene(robot->world_description());
     const auto& model = scene.model();
+    EXPECT_EQ(model.nsensor, 0);
     ASSERT_EQ(model.nv, robot->total_dof());
     ASSERT_EQ(model.nq, robot->joint_dof() + 7);
     const int base = mj_name2id(&model, mjOBJ_BODY, robot->base_link().c_str());
@@ -85,6 +86,69 @@ TEST(MujocoModel, FixedBaseRemainsAttachedToWorld)
   EXPECT_EQ(model.body_weldid[base], 0);
   EXPECT_EQ(model.body_jntnum[base], 0);
   EXPECT_GT(scene.data().ncon, 0);
+}
+
+TEST(MujocoModel, AttachesImusToUrdfFramesAndMeasuresWaistMotion)
+{
+  const auto robot = robot_model_interface::RobotModelFactory::create(
+      {"moveit", "unitree_g1", "none", robot_model_interface::BaseType::kFixed});
+  const std::vector<std::string> frames{"imu_in_pelvis", "imu_in_torso"};
+  robot_mujoco_model::MujocoModel scene(robot->world_description(), frames);
+  const auto& model = scene.model();
+  auto& data = scene.data();
+  ASSERT_EQ(model.nsensor, 6);
+  ASSERT_EQ(model.nsensordata, 20);
+  const int waist = mj_name2id(&model, mjOBJ_JOINT, "waist_yaw_joint");
+  ASSERT_GE(waist, 0);
+  data.qpos[model.jnt_qposadr[waist]] = 0.4;
+  data.qvel[model.jnt_dofadr[waist]] = 0.7;
+  mj_forward(&model, &data);
+
+  for(const auto& frame : frames)
+  {
+    SCOPED_TRACE(frame);
+    const int site = mj_name2id(&model, mjOBJ_SITE, frame.c_str());
+    const int body = mj_name2id(&model, mjOBJ_BODY, frame.c_str());
+    ASSERT_GE(site, 0);
+    ASSERT_GT(body, 0);
+    EXPECT_EQ(model.site_bodyid[site], body);
+    const auto& offset = robot->urdf_model().getLink(frame)->parent_joint->parent_to_joint_origin_transform.position;
+    EXPECT_NEAR(model.body_pos[3 * body], offset.x, 1e-9);
+    EXPECT_NEAR(model.body_pos[3 * body + 1], offset.y, 1e-9);
+    EXPECT_NEAR(model.body_pos[3 * body + 2], offset.z, 1e-9);
+    EXPECT_DOUBLE_EQ(mju_norm3(model.site_pos + 3 * site), 0.0);
+
+    const int quat = mj_name2id(&model, mjOBJ_SENSOR, (frame + "_framequat").c_str());
+    const int gyro = mj_name2id(&model, mjOBJ_SENSOR, (frame + "_gyro").c_str());
+    const int accel = mj_name2id(&model, mjOBJ_SENSOR, (frame + "_accelerometer").c_str());
+    for(const int sensor : {quat, gyro, accel})
+    {
+      ASSERT_GE(sensor, 0);
+      EXPECT_EQ(model.sensor_objtype[sensor], mjOBJ_SITE);
+      EXPECT_EQ(model.sensor_objid[sensor], site);
+      ASSERT_EQ(model.sensor_dim[sensor], sensor == quat ? 4 : 3);
+    }
+    const bool torso = frame == "imu_in_torso";
+    const auto* orientation = data.sensordata + model.sensor_adr[quat];
+    EXPECT_NEAR(std::abs(orientation[0]), torso ? std::cos(0.2) : 1.0, 1e-8);
+    EXPECT_NEAR(std::abs(orientation[3]), torso ? std::sin(0.2) : 0.0, 1e-8);
+    EXPECT_NEAR(data.sensordata[model.sensor_adr[gyro] + 2], torso ? 0.7 : 0.0, 1e-8);
+    if(!torso)
+    {
+      EXPECT_NEAR(data.sensordata[model.sensor_adr[accel] + 2], -model.opt.gravity[2], 1e-8);
+    }
+  }
+}
+
+TEST(MujocoModel, OnlyCreatesSelectedImus)
+{
+  const auto robot = robot_model_interface::RobotModelFactory::create({"moveit", "unitree_g1"});
+  const auto description = robot->world_description();
+  const robot_mujoco_model::MujocoModel scene(description, {"imu_in_torso"});
+  EXPECT_EQ(scene.model().nsensor, 3);
+  EXPECT_GE(mj_name2id(&scene.model(), mjOBJ_SENSOR, "imu_in_torso_gyro"), 0);
+  EXPECT_EQ(mj_name2id(&scene.model(), mjOBJ_SENSOR, "imu_in_pelvis_gyro"), -1);
+  EXPECT_THROW(robot_mujoco_model::MujocoModel(description, {"imu_in_torso", "imu_in_torso"}), std::invalid_argument);
 }
 
 TEST(MujocoModel, RejectsBadInput)

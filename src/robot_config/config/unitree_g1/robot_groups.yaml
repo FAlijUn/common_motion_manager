@@ -39,3 +39,18 @@ groups:
     plugin: robot_controllers/JointCommandController
     optional: true
     activate_on_start: true
+
+# 透传实例只接管已装配且启动时激活的下游控制器。没有可用下游时跳过整个实例。
+# 每个关节控制器只能分配给一个透传实例。任务仍按下游控制器名称提交目标。
+passthrough_controllers:
+  lower_body_passthrough_controller:
+    plugin: robot_controllers/PassThroughCommandController
+    controllers: [left_leg_controller, right_leg_controller, waist_controller]
+
+  upper_body_passthrough_controller:
+    plugin: robot_controllers/PassThroughCommandController
+    controllers: [left_arm_controller, right_arm_controller]
+
+  hands_passthrough_controller:
+    plugin: robot_controllers/PassThroughCommandController
+    controllers: [left_hand_controller, right_hand_controller]

@@ -29,15 +29,19 @@ protected:
   controller_interface::return_type update_and_write_commands(const rclcpp::Time&, const rclcpp::Duration&) override;
 
 private:
+  bool read_trajectory_options();
   bool advance_trajectory(double dt, bool first_frame);
   void clear_commands();
   controller_interface::CallbackReturn stop();
 
   robot_config::ControllerConfig config_;
-  std::unique_ptr<TrajectoryGenerator> generator_;
+  std::unique_ptr<TrajectoryGenerator> ruckig_;
+  std::unique_ptr<TrajectoryGenerator> jtc_;
+  TrajectoryGenerator* generator_{};  // Non-owning, null in direct mode.
   std::vector<JointMotionState> motion_;
   std::vector<robot_motion_hardware::JointCommand> targets_;
   robot_motion_hardware::JointCommand limits_;
+  double minimum_duration_{};
   double age_{};
   double ramp_time_{};
   bool tracking_{ false };

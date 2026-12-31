@@ -9,18 +9,19 @@ namespace robot_controllers
 std::unique_ptr<TrajectoryGenerator> make_ruckig_generator(const robot_config::ControllerConfig& config);
 std::unique_ptr<TrajectoryGenerator> make_jtc_generator(const robot_config::ControllerConfig& config);
 
-std::unique_ptr<TrajectoryGenerator> TrajectoryGenerator::create(const robot_config::ControllerConfig& config)
+std::unique_ptr<TrajectoryGenerator> TrajectoryGenerator::create(const robot_config::ControllerConfig& config,
+                                                                  robot_common::ControlMode mode)
 {
-  switch(config.control_mode)
+  switch(mode)
   {
-    case robot_config::ControlMode::kDirect:
+    case robot_common::ControlMode::kDirect:
       return nullptr;
-    case robot_config::ControlMode::kRuckig:
+    case robot_common::ControlMode::kRuckig:
       return make_ruckig_generator(config);
-    case robot_config::ControlMode::kJtc:
+    case robot_common::ControlMode::kJtc:
       return make_jtc_generator(config);
   }
-  throw std::invalid_argument("Unknown joint control mode");
+  throw std::invalid_argument("Unknown trajectory mode");
 }
 
 TrajectoryGenerator::TrajectoryGenerator(std::size_t dof) : goal_(dof)
@@ -37,14 +38,15 @@ void TrajectoryGenerator::reset()
 }
 
 bool TrajectoryGenerator::update(double period, std::span<const robot_motion_hardware::JointCommand> targets,
-                                 std::span<JointMotionState> state)
+                                 std::span<JointMotionState> state, double minimum_duration)
 {
-  if(!std::isfinite(period) || period < 0 || state.size() != goal_.size() || targets.size() != goal_.size())
+  if(!std::isfinite(period) || period < 0 || !std::isfinite(minimum_duration) || minimum_duration < 0 ||
+     state.size() != goal_.size() || targets.size() != goal_.size())
   {
     return false;
   }
   // Identical motion targets are heartbeats. Gain and feedforward changes do not restart the segment.
-  bool changed = !planned_;
+  bool changed = !planned_ || minimum_duration != minimum_duration_;
   for(std::size_t i = 0; i < goal_.size(); ++i)
   {
     if(!targets[i].valid() || !std::isfinite(state[i].position) || !std::isfinite(state[i].velocity) ||
@@ -61,7 +63,8 @@ bool TrajectoryGenerator::update(double period, std::span<const robot_motion_har
     {
       goal_[i] = { targets[i].position, targets[i].velocity, 0.0 };
     }
-    duration_ = plan(state, goal_);
+    minimum_duration_ = minimum_duration;
+    duration_ = plan(state, goal_, minimum_duration);
     if(!std::isfinite(duration_) || duration_ < 0)
     {
       return false;

@@ -24,9 +24,9 @@ target_link_libraries(${PROJECT_NAME}
     robot_task_msg::robot_task_msg__rosidl_typesupport_cpp rclcpp::rclcpp rclcpp_action::rclcpp_action
   PRIVATE robot_controller_manager::robot_controller_manager Threads::Threads)
 
-add_executable(task_action_server src/task_server_main.cpp)
-target_link_libraries(task_action_server PRIVATE ${PROJECT_NAME})
-install(TARGETS task_action_server DESTINATION lib/${PROJECT_NAME})
+add_executable(robot_task_manager_node src/main.cpp)
+target_link_libraries(robot_task_manager_node PRIVATE ${PROJECT_NAME})
+install(TARGETS robot_task_manager_node DESTINATION lib/${PROJECT_NAME})
 
 if(BUILD_TESTING)
   find_package(ament_cmake_gtest REQUIRED)

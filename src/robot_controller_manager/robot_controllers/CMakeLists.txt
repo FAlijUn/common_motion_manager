@@ -4,6 +4,7 @@ project(robot_controllers LANGUAGES CXX)
 find_package(ament_cmake REQUIRED)
 find_package(controller_interface REQUIRED)
 find_package(pluginlib REQUIRED)
+find_package(robot_common REQUIRED)
 find_package(robot_config REQUIRED)
 find_package(robot_motion_hardware REQUIRED)
 find_package(ruckig REQUIRED)
@@ -21,12 +22,22 @@ target_link_libraries(joint_command_controller
   PUBLIC controller_interface::controller_interface robot_config::robot_config
     robot_motion_hardware::joint_command
   PRIVATE pluginlib::pluginlib ruckig::ruckig)
+
+add_library(pass_through_command_controller SHARED
+  src/pass_through_controller/pass_through_command_controller.cpp)
+target_compile_features(pass_through_command_controller PUBLIC cxx_std_20)
+target_include_directories(pass_through_command_controller PUBLIC
+  $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>
+  $<INSTALL_INTERFACE:include>)
+target_link_libraries(pass_through_command_controller
+  PUBLIC controller_interface::controller_interface robot_common::robot_common
+  PRIVATE pluginlib::pluginlib robot_motion_hardware::joint_command)
 pluginlib_export_plugin_description_file(controller_interface robot_controllers.xml)
 
 install(DIRECTORY include/ DESTINATION include)
-install(TARGETS joint_command_controller EXPORT export_${PROJECT_NAME} LIBRARY DESTINATION lib)
+install(TARGETS joint_command_controller pass_through_command_controller EXPORT export_${PROJECT_NAME} LIBRARY DESTINATION lib)
 ament_export_targets(export_${PROJECT_NAME} HAS_LIBRARY_TARGET)
-ament_export_dependencies(controller_interface robot_config robot_motion_hardware)
+ament_export_dependencies(controller_interface robot_common robot_config robot_motion_hardware)
 
 if(BUILD_TESTING)
   find_package(ament_cmake_gtest REQUIRED)

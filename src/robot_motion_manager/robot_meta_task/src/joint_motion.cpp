@@ -70,15 +70,18 @@ void JointMotion::capture_positions(std::span<JointTarget> targets) const
   }
   for(std::size_t i = 0; i < targets.size(); ++i)
   {
-    targets[i].position = state->joints[state_indices_[i]].position;
+    targets[i].position = state->joints.position[state_indices_[i]];
     targets[i].velocity = 0;
     targets[i].effort = 0;
   }
 }
 
-void JointMotion::command(std::span<const JointTarget> targets)
+void JointMotion::command(std::span<const JointTarget> targets, std::optional<robot_common::ControlMode> control_mode,
+                          double minimum_duration)
 {
   check_targets(targets);
+  target_.control_mode = control_mode;
+  target_.minimum_duration = minimum_duration;
   for(std::size_t i = 0; i < targets.size(); ++i)
   {
     auto& command = target_.joints[i];
@@ -95,6 +98,8 @@ void JointMotion::command(std::span<const JointTarget> targets)
 void JointMotion::clear()
 {
   check_connection();
+  target_.control_mode = robot_common::ControlMode::kDirect;
+  target_.minimum_duration = 0.0;
   for(auto& command : target_.joints)
   {
     command.position = command.velocity = command.effort = command.kp = command.kd = 0.0;
@@ -120,9 +125,9 @@ bool JointMotion::settled(std::span<const JointTarget> targets, double position_
   }
   for(std::size_t i = 0; i < targets.size(); ++i)
   {
-    const auto& joint = state->joints[state_indices_[i]];
-    if(std::abs(joint.position - targets[i].position) > position_tolerance ||
-       std::abs(joint.velocity - targets[i].velocity) > velocity_tolerance)
+    const auto index = state_indices_[i];
+    if(std::abs(state->joints.position[index] - targets[i].position) > position_tolerance ||
+       std::abs(state->joints.velocity[index] - targets[i].velocity) > velocity_tolerance)
     {
       return false;
     }

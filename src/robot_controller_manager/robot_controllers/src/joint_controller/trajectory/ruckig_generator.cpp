@@ -4,6 +4,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <optional>
 #include <stdexcept>
 
 namespace robot_controllers
@@ -43,8 +44,10 @@ public:
   }
 
 private:
-  double plan(std::span<const JointMotionState> start, std::span<const JointMotionState> goal) override
+  double plan(std::span<const JointMotionState> start, std::span<const JointMotionState> goal,
+              double minimum_duration) override
   {
+    input_.minimum_duration = minimum_duration > 0 ? std::optional<double>(minimum_duration) : std::nullopt;
     for(std::size_t i = 0; i < start.size(); ++i)
     {
       input_.current_position[i] = start[i].position;

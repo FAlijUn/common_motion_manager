@@ -26,7 +26,7 @@ public:
 
   std::vector<robot_common::MotionTarget> groups{ { "arm", { { "elbow" }, { "wrist" } } }, { "leg", { { "knee" } } } };
   std::vector<robot_common::MotionTarget> published;
-  robot_common::RobotState frame{ 3 };
+  robot_common::RobotState frame = make_state();
   bool pending{};
 
 private:
@@ -56,6 +56,70 @@ protected:
   robot_meta_task::JointGroupTarget leg{ "leg", { { "knee", 0.7 } } };
 };
 
+TEST_F(JointMotionTest, TaskResourcesForwardSwitchRequestsAndPollWithoutRepublishing)
+{
+  class Switcher final : public robot_common::ControllerSwitcher
+  {
+  public:
+    robot_common::ControllerSwitchResult switch_controllers(const robot_common::ControllerSwitchRequest& request) override
+    {
+      ++submissions;
+      received = request;
+      return { 17, robot_common::ControllerSwitchStatus::kPending, {} };
+    }
+
+    std::optional<robot_common::ControllerSwitchResult> switch_result(std::uint64_t id) const override
+    {
+      if(id != 17)
+      {
+        return std::nullopt;
+      }
+      return result;
+    }
+
+    int submissions{};
+    robot_common::ControllerSwitchRequest received;
+    robot_common::ControllerSwitchResult result{ 17, robot_common::ControllerSwitchStatus::kRunning, {} };
+  };
+
+  auto switcher = std::make_shared<Switcher>();
+  resources.connect_controller_switcher(switcher);
+  const robot_common::ControllerSwitchRequest request{ { "new" }, { "old" } };
+  const auto accepted = resources.switch_controllers(request);
+  EXPECT_EQ(accepted.request_id, 17u);
+  EXPECT_EQ(accepted.status, robot_common::ControllerSwitchStatus::kPending);
+  EXPECT_EQ(switcher->received.activate, request.activate);
+  EXPECT_EQ(switcher->received.deactivate, request.deactivate);
+  EXPECT_FALSE(resources.switch_result(18));
+  const auto running = resources.switch_result(accepted.request_id);
+  ASSERT_TRUE(running);
+  EXPECT_EQ(running->status, robot_common::ControllerSwitchStatus::kRunning);
+  switcher->result = { 17, robot_common::ControllerSwitchStatus::kFailed, "activation rejected" };
+  const auto failed = resources.switch_result(accepted.request_id);
+  ASSERT_TRUE(failed);
+  EXPECT_EQ(failed->status, robot_common::ControllerSwitchStatus::kFailed);
+  EXPECT_EQ(failed->message, "activation rejected");
+  EXPECT_EQ(switcher->submissions, 1);
+  EXPECT_FALSE(resources.has_motion_targets());
+
+  switcher.reset();
+  EXPECT_EQ(resources.switch_controllers(request).request_id, 0u);
+  EXPECT_FALSE(resources.switch_result(accepted.request_id));
+}
+
+TEST_F(JointMotionTest, TaskResourcesCachesJointFeedbackUntilTheNextFrame)
+{
+  channels->frame.joints.position[0] = 0.3;
+  channels->pending = true;
+  const auto* state = resources.read_state();
+  ASSERT_NE(state, nullptr);
+  EXPECT_EQ(state->joints.name, channels->joint_names());
+  channels->frame.joints.position[0] = 0.8;
+  EXPECT_DOUBLE_EQ(resources.read_state()->joints.position[0], 0.3);
+  channels->pending = true;
+  EXPECT_DOUBLE_EQ(resources.read_state()->joints.position[0], 0.8);
+}
+
 TEST_F(JointMotionTest, CapturesAndChecksInCommandOrderAgainstCachedWholeRobotFeedback)
 {
   robot_meta_task::JointMotion motion(resources, arm, std::chrono::seconds(5));
@@ -63,9 +127,9 @@ TEST_F(JointMotionTest, CapturesAndChecksInCommandOrderAgainstCachedWholeRobotFe
   EXPECT_THROW(motion.capture_positions(initial), std::runtime_error);
   EXPECT_FALSE(motion.settled(arm.joints, 0.01, 0.05));
   auto& frame = channels->frame;
-  frame.joints[0] = { -0.1, 0.0, 1.0 };
-  frame.joints[1] = { 0.9, 3.0, 2.0 };
-  frame.joints[2] = { 0.3, -0.5, 3.0 };
+  frame.joints.position = { -0.1, 0.9, 0.3 };
+  frame.joints.velocity = { 0.0, 3.0, -0.5 };
+  frame.joints.effort = { 1.0, 2.0, 3.0 };
   frame.stamp = std::chrono::steady_clock::now();
   channels->pending = true;
   motion.capture_positions(initial);
@@ -75,14 +139,14 @@ TEST_F(JointMotionTest, CapturesAndChecksInCommandOrderAgainstCachedWholeRobotFe
   EXPECT_DOUBLE_EQ(initial[0].velocity, 0.0);
   EXPECT_DOUBLE_EQ(initial[0].effort, 0.0);
   EXPECT_TRUE(motion.settled(arm.joints, 0.01, 0.05));
-  frame.joints[0].velocity = 0.06;
+  frame.joints.velocity[0] = 0.06;
   channels->pending = true;
   EXPECT_FALSE(motion.settled(arm.joints, 0.01, 0.05));
-  frame.joints[0].velocity = 0.0;
-  frame.joints[2].position += 0.02;
+  frame.joints.velocity[0] = 0.0;
+  frame.joints.position[2] += 0.02;
   channels->pending = true;
   EXPECT_FALSE(motion.settled(arm.joints, 0.01, 0.05));
-  frame.joints[2].position = 0.3;
+  frame.joints.position[2] = 0.3;
   frame.stamp -= std::chrono::seconds(10);
   channels->pending = true;
   EXPECT_FALSE(motion.settled(arm.joints, 0.01, 0.05));

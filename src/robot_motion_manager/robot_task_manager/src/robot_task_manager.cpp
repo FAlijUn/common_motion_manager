@@ -45,7 +45,7 @@ bool RobotTaskManager::initialize_control()
   {
     auto factory = std::make_unique<robot_meta_task::TaskFactory>();
     robot_meta_task::register_home_task(*factory, model_->urdf_model());
-    auto manager = std::make_unique<robot_controller_manager::RobotControllerManager>();
+    auto manager = std::make_shared<robot_controller_manager::RobotControllerManager>();
     if(!manager->initialize(config_, *model_) || !manager->start())
     {
       return false;
@@ -61,6 +61,7 @@ bool RobotTaskManager::initialize_control()
     controller_manager_ = std::move(manager);
     resources_.connect_robot_state(std::move(reader));
     resources_.connect_motion_targets(std::move(publisher));
+    resources_.connect_controller_switcher(controller_manager_);
     task_factory_ = std::move(factory);
     return true;
   }
@@ -80,6 +81,7 @@ void RobotTaskManager::shutdown_control()
     return;
   }
   task_factory_.reset();
+  resources_.connect_controller_switcher(nullptr);
   resources_.connect_motion_targets(nullptr);
   resources_.connect_robot_state(nullptr);
   // RobotControllerManager stops and joins its control thread before unloading the hardware.

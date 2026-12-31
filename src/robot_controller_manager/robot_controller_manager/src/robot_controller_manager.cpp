@@ -23,6 +23,7 @@
 #include <ranges>
 #include <set>
 #include <stdexcept>
+#include <string_view>
 #include <system_error>
 #include <utility>
 #include <vector>
@@ -202,6 +203,8 @@ bool RobotControllerManager::initialize_controllers(const robot_config::RobotCon
       {
         info.target_joints = std::move(settings.joints);
         info.command_timeout = settings.command_timeout;
+        info.supports_ruckig = settings.trajectory.has_ruckig_limits();
+        info.jtc_duration = settings.trajectory.duration;
       }
       controllers_.emplace(group.controller, std::move(info));
       if(group.activate_on_start)
@@ -213,6 +216,39 @@ bool RobotControllerManager::initialize_controllers(const robot_config::RobotCon
     {
       RCLCPP_ERROR(logger_, "No controller groups matched robot '%s'", config.robot_body.c_str());
       return false;
+    }
+    // Append consumers after their providers. The update loop runs this order in reverse.
+    for(const auto& [name, route] : groups.passthrough_controllers)
+    {
+      ControllerInfo info{ name, route.plugin };
+      for(const auto& target : route.controllers)
+      {
+        if(std::find(initial_active_controllers_.begin(), initial_active_controllers_.end(), target) ==
+           initial_active_controllers_.end())
+        {
+          continue;  // Not assembled or disabled by activate_on_start.
+        }
+        if(controllers_.at(target).target_joints.empty())
+        {
+          throw std::invalid_argument("Unsupported pass-through target: " + target);
+        }
+        info.forwarded_controllers.push_back(target);
+      }
+      if(info.forwarded_controllers.empty())
+      {
+        continue;
+      }
+      info.controller = controller_loader_->createSharedInstance(info.plugin);
+      if(!dynamic_cast<robot_common::MotionTargetConsumer*>(info.controller.get()) ||
+         info.controller->init(name, "", options) != controller_interface::return_type::OK ||
+         info.controller->get_state().id() != lifecycle_msgs::msg::State::PRIMARY_STATE_UNCONFIGURED)
+      {
+        throw std::runtime_error("Failed to initialize pass-through controller " + name + " (" + route.plugin + ")");
+      }
+      RCLCPP_INFO(logger_, "Loaded '%s' (%s), downstream controllers=%zu", name.c_str(), route.plugin.c_str(),
+                  info.forwarded_controllers.size());
+      controllers_.emplace(name, std::move(info));
+      initial_active_controllers_.push_back(name);
     }
     return true;
   }
@@ -232,7 +268,10 @@ bool RobotControllerManager::activate_hardware()
   {
     if(resource_manager_->set_component_state(name, active) != hardware_interface::return_type::OK)
     {
-      RCLCPP_ERROR(logger_, "Failed to activate hardware '%s' from %s", name.c_str(), component.state.label().c_str());
+      if(rclcpp::ok())
+      {
+        RCLCPP_ERROR(logger_, "Failed to activate hardware '%s' from %s", name.c_str(), component.state.label().c_str());
+      }
       return false;
     }
   }
@@ -265,7 +304,37 @@ bool RobotControllerManager::configure_controllers()
   return true;
 }
 
-bool RobotControllerManager::activate_controller(ControllerInfo& info)
+void RobotControllerManager::connect_motion_targets()
+{
+  std::set<std::string> routed;
+  for(const auto& name : initial_active_controllers_)
+  {
+    const auto& downstream = controllers_.at(name).forwarded_controllers;
+    routed.insert(downstream.begin(), downstream.end());
+  }
+
+  // Preserve the existing task-side layout order, independent of the pass-through instances.
+  std::vector<ControllerInfo*> targets;
+  for(const auto& name : initial_active_controllers_)
+  {
+    if(routed.contains(name))
+    {
+      targets.push_back(&controllers_.at(name));
+    }
+  }
+  motion_targets_ = std::make_shared<MotionTargetBuffer>(targets);
+  for(const auto& name : initial_active_controllers_)
+  {
+    auto& info = controllers_.at(name);
+    if(!info.forwarded_controllers.empty())
+    {
+      auto& consumer = dynamic_cast<robot_common::MotionTargetConsumer&>(*info.controller);
+      consumer.connect_motion_targets(motion_targets_, info.forwarded_controllers);
+    }
+  }
+}
+
+bool RobotControllerManager::activate_controller(ControllerInfo& info, InterfaceNames* requested)
 {
   const auto& controller = info.controller;
   const auto& state = controller->get_state();
@@ -285,9 +354,14 @@ bool RobotControllerManager::activate_controller(ControllerInfo& info)
   }
 
   const bool already_assigned = info.has_assigned_interfaces();
-  if(!assign_interfaces(info))
+  if(!already_assigned)
   {
-    return false;
+    const bool assigned = requested ? assign_interfaces(info, std::move(requested->commands), std::move(requested->states))
+                                    : assign_interfaces(info);
+    if(!assigned)
+    {
+      return false;
+    }
   }
   return activate_assigned_controller(info, already_assigned);
 }
@@ -415,86 +489,83 @@ bool RobotControllerManager::deactivate_controllers(const std::vector<std::strin
 
 bool RobotControllerManager::set_controllers_active(const std::vector<std::string>& names, bool active)
 {
-  struct Change
+  if(names.empty())
   {
-    ControllerInfo* info;
-    std::vector<std::string> commands;
-    std::vector<std::string> states;
-  };
-
-  // Validate the entire request before invoking any lifecycle callback.
-  std::set<std::string> seen;
-  std::vector<Change> changes;
-  changes.reserve(names.size());
-  for(const auto& name : names)
-  {
-    const auto it = controllers_.find(name);
-    if(it == controllers_.end())
-    {
-      RCLCPP_ERROR(logger_, "Unknown controller '%s' in lifecycle request", name.c_str());
-      return false;
-    }
-    if(!seen.insert(name).second)
-    {
-      RCLCPP_ERROR(logger_, "Duplicate controller '%s' in lifecycle request", name.c_str());
-      return false;
-    }
-    auto& info = it->second;
-    const auto& state = info.controller->get_state();
-    if(state.id() != lifecycle_msgs::msg::State::PRIMARY_STATE_ACTIVE &&
-       state.id() != lifecycle_msgs::msg::State::PRIMARY_STATE_INACTIVE)
-    {
-      RCLCPP_ERROR(logger_, "Cannot switch controller '%s' from state '%s'", name.c_str(), state.label().c_str());
-      return false;
-    }
-    const bool is_active = state.id() == lifecycle_msgs::msg::State::PRIMARY_STATE_ACTIVE;
-    if(is_active != active)
-    {
-      // ALL can resolve to different interfaces as other controllers expose their references.
-      changes.push_back({ &info, info.command_interfaces, info.state_interfaces });
-    }
+    return true;
   }
-  if(!active)
+  ControllerSwitchRequest request;
+  if(active)
   {
-    std::reverse(changes.begin(), changes.end());
+    request.activate = names;
+  }
+  else
+  {
+    // Preserve the existing reverse order for independent controllers in a stop batch.
+    request.deactivate.assign(names.rbegin(), names.rend());
+  }
+  ControllerSwitchPlan plan;
+  std::string error;
+  if(!build_switch_order(request, plan, error))
+  {
+    RCLCPP_ERROR(logger_, "%s", error.c_str());
+    return false;
   }
 
-  const auto rollback = [this, active](Change& change) {
-    auto& info = *change.info;
-    if(active && !deactivate_controller(info))
-    {
-      return false;
-    }
-    // An empty selection is also a valid snapshot. Never resolve ALL again during rollback.
-    if(!assign_interfaces(info, std::move(change.commands), std::move(change.states)))
-    {
-      return false;
-    }
-    return active || activate_assigned_controller(info, false);
-  };
+  return execute_switch_plan(plan) == SwitchState::kSucceeded;
+}
 
-  for(std::size_t i = 0; i < changes.size(); ++i)
+RobotControllerManager::SwitchState RobotControllerManager::execute_switch_plan(ControllerSwitchPlan& plan)
+{
+  for(std::size_t i = 0; i < plan.steps.size(); ++i)
   {
-    auto& info = *changes[i].info;
-    if(active ? activate_controller(info) : deactivate_controller(info))
+    auto& step = plan.steps[i];
+    auto& info = *step.info;
+    auto* requested = step.requested ? &*step.requested : nullptr;
+    if(step.activate ? activate_controller(info, requested) : deactivate_controller(info))
     {
       continue;
     }
 
-    RCLCPP_ERROR(logger_, "Batch %s failed at '%s', rolling back %zu controller(s)",
-                 active ? "activation" : "deactivation", info.name.c_str(), i);
+    RCLCPP_ERROR(logger_, "Controller %s failed at '%s', rolling back %zu controller(s)",
+                 step.activate ? "activation" : "deactivation", info.name.c_str(), i);
+    // The failed transition must also have left its original loans and lifecycle state intact.
+    const auto expected = step.activate ? lifecycle_msgs::msg::State::PRIMARY_STATE_INACTIVE
+                                        : lifecycle_msgs::msg::State::PRIMARY_STATE_ACTIVE;
+    bool restored = info.controller->get_state().id() == expected &&
+                    info.command_interfaces == step.original.commands && info.state_interfaces == step.original.states;
+    if(!step.activate && restored)
+    {
+      restored = std::ranges::all_of(info.reference_interfaces, [this](const auto& key) {
+        return resource_manager_->command_interface_is_available(key);
+      });
+    }
     while(i > 0)
     {
-      auto& change = changes[--i];
-      if(!rollback(change))
+      auto& done = plan.steps[--i];
+      auto& original = done.original;
+      // Return new loans before reactivating the previous writers, providers first.
+      bool ok = done.activate ? deactivate_controller(*done.info) : activate_controller(*done.info, &original);
+      if(ok && done.activate && (!original.commands.empty() || !original.states.empty()))
       {
-        RCLCPP_ERROR(logger_, "Failed to roll back controller '%s', state=%s", change.info->name.c_str(),
-                     change.info->controller->get_state().label().c_str());
+        ok = assign_interfaces(*done.info, std::move(original.commands), std::move(original.states));
+      }
+      if(!ok)
+      {
+        restored = false;
+        RCLCPP_ERROR(logger_, "Failed to roll back controller '%s', state=%s", done.info->name.c_str(),
+                     done.info->controller->get_state().label().c_str());
       }
     }
-    return false;
+    if(!restored)
+    {
+      return SwitchState::kRollbackFailed;
+    }
+    // Reactivation appends entries. Restore the relative order of untouched controllers as well.
+    active_controllers_ = plan.previous_active_controllers;
+    return step.activate ? SwitchState::kActivationFailed : SwitchState::kDeactivationFailed;
   }
-  return true;
+  // The lifecycle helpers erase stopped instances and append providers before consumers.
+  return active_controllers_ == plan.next_active_controllers ? SwitchState::kSucceeded : SwitchState::kRollbackFailed;
 }
 
 bool RobotControllerManager::register_reference_interfaces(ControllerInfo& info)
@@ -700,6 +771,19 @@ bool RobotControllerManager::assign_interfaces()
 
 void RobotControllerManager::stop_components() noexcept
 {
+  // Pair with the stop check after reserving kPreparing. Either the producer sees stop
+  // or teardown sees its reservation and waits before changing lifecycle states.
+  loop_->stop_requested = true;
+  auto state = switch_slot_.state.load();
+  while(state == SwitchState::kPreparing)
+  {
+    switch_slot_.state.wait(state);
+    state = switch_slot_.state.load();
+  }
+  if(state == SwitchState::kPending || state == SwitchState::kExecuting)
+  {
+    switch_slot_.state.store(SwitchState::kStopped, std::memory_order_release);
+  }
   if(robot_state_)
   {
     robot_state_->close();
@@ -773,6 +857,7 @@ bool RobotControllerManager::shutdown_resources() noexcept
     return false;
   }
   initial_active_controllers_.clear();
+  switch_slot_.plan = {};
   controllers_.clear();
   state_joint_names_.clear();
   auto resources = std::move(resource_manager_);
@@ -793,6 +878,287 @@ bool RobotControllerManager::shutdown_resources() noexcept
     RCLCPP_ERROR(logger_, "Hardware shutdown failed: %s", error.what());
   }
   return false;
+}
+
+bool RobotControllerManager::validate_switch_request(const ControllerSwitchRequest& request, std::string& error) const
+{
+  error.clear();
+  if(request.activate.empty() && request.deactivate.empty())
+  {
+    error = "Controller switch request is empty";
+    return false;
+  }
+
+  std::map<std::string_view, bool> requested;
+  const auto validate = [&](const std::vector<std::string>& names, bool activate) {
+    for(const auto& name : names)
+    {
+      if(name.empty())
+      {
+        error = "Controller name cannot be empty";
+        return false;
+      }
+      const auto [entry, inserted] = requested.emplace(name, activate);
+      if(!inserted)
+      {
+        if(entry->second != activate)
+        {
+          error = "Controller '" + name + "' appears in both activate and deactivate";
+        }
+        else
+        {
+          error = "Duplicate controller '" + name + "' in " + (activate ? "activate" : "deactivate");
+        }
+        return false;
+      }
+      const auto it = controllers_.find(name);
+      if(it == controllers_.end())
+      {
+        error = "Unknown controller '" + name + "'";
+        return false;
+      }
+      // Both stable states are valid, including requests already at their target state.
+      const auto& state = it->second.controller->get_state();
+      if(state.id() != lifecycle_msgs::msg::State::PRIMARY_STATE_ACTIVE &&
+         state.id() != lifecycle_msgs::msg::State::PRIMARY_STATE_INACTIVE)
+      {
+        error = "Cannot switch controller '" + name + "' from state '" + state.label() + "'";
+        return false;
+      }
+    }
+    return true;
+  };
+  return validate(request.activate, true) && validate(request.deactivate, false);
+}
+
+bool RobotControllerManager::prepare_switch_plan(const ControllerSwitchRequest& request, ControllerSwitchPlan& plan,
+                                                 std::string& error)
+{
+  if(!build_switch_order(request, plan, error) || !validate_switch_interfaces(plan, error))
+  {
+    plan = {};
+    return false;
+  }
+  return true;
+}
+
+bool RobotControllerManager::validate_switch_interfaces(ControllerSwitchPlan& plan, std::string& error) const
+{
+  if(plan.activate.empty() && plan.deactivate.empty())
+  {
+    return true;
+  }
+  // Preserve actual loans, including preassigned inactive controllers. Resolving ALL again
+  // could add references that only became available after the original assignment.
+  std::map<std::string, std::string> owners;
+  for(const auto& [name, info] : controllers_)
+  {
+    for(const auto& key : info.command_interfaces)
+    {
+      owners.emplace(key, name);
+    }
+  }
+  for(const auto* info : plan.deactivate)
+  {
+    for(const auto& key : info->command_interfaces)
+    {
+      owners.at(key).clear();  // This loan will be returned before any activation.
+    }
+  }
+
+  const auto owner_of = [&](const std::string& key) -> std::string {
+    const auto it = owners.find(key);
+    if(it != owners.end())
+    {
+      return it->second;
+    }
+    return resource_manager_->command_interface_is_claimed(key) ? "<external>" : "";
+  };
+
+  auto available = resource_manager_->available_command_interfaces();
+  for(const auto* info : plan.deactivate)
+  {
+    for(const auto& key : info->reference_interfaces)
+    {
+      if(const auto owner = owner_of(key); !owner.empty())
+      {
+        error = "Cannot deactivate '" + info->name + "': reference '" + key + "' is still claimed by '" + owner + "'";
+        return false;
+      }
+      std::erase(available, key);
+    }
+  }
+
+  const auto available_states = resource_manager_->available_state_interfaces();
+  for(auto& step : plan.steps)
+  {
+    if(!step.activate)
+    {
+      continue;
+    }
+    const auto* info = step.info;
+    auto& [commands, states] = step.requested.emplace();
+    if(!info->has_assigned_interfaces())
+    {
+      try
+      {
+        commands = interface_names(plan.command_configs.at(info), [&] { return available; });
+        states = interface_names(info->controller->state_interface_configuration(), [&] { return available_states; });
+      }
+      catch(const std::exception& exception)
+      {
+        error = "Cannot resolve interfaces for '" + info->name + "': " + exception.what();
+        return false;
+      }
+    }
+    for(const auto& key : commands)
+    {
+      if(std::ranges::find(available, key) == available.end())
+      {
+        error = "Command interface '" + key + "' unavailable for '" + info->name + "'";
+        return false;
+      }
+      if(const auto owner = owner_of(key); !owner.empty())
+      {
+        error = "Command interface '" + key + "' requested by '" + info->name + "' already claimed by '" + owner + "'";
+        return false;
+      }
+      owners[key] = info->name;
+    }
+    // Feedback can be shared. Only availability matters for state interfaces.
+    for(const auto& key : states)
+    {
+      if(std::ranges::find(available_states, key) == available_states.end())
+      {
+        error = "State interface '" + key + "' unavailable for '" + info->name + "'";
+        return false;
+      }
+    }
+    // A provider opens its references only after its own interfaces have been assigned.
+    available.insert(available.end(), info->reference_interfaces.begin(), info->reference_interfaces.end());
+  }
+  return true;
+}
+
+ControllerSwitchResult RobotControllerManager::switch_controllers(const ControllerSwitchRequest& request)
+{
+  if(!running() || loop_->stop_requested.load())
+  {
+    return { 0, ControllerSwitchStatus::kFailed, "Controller manager is not running" };
+  }
+  auto previous = switch_slot_.state.load(std::memory_order_acquire);
+  if(previous == SwitchState::kPreparing || previous == SwitchState::kPending || previous == SwitchState::kExecuting ||
+     !switch_slot_.state.compare_exchange_strong(previous, SwitchState::kPreparing))
+  {
+    return { 0, ControllerSwitchStatus::kFailed, "Another controller switch is in progress" };
+  }
+  // Restore the previous result on every rejection, including exceptions from plugin code.
+  struct Reservation
+  {
+    SwitchSlot& slot;
+    SwitchState outcome;
+    ~Reservation()
+    {
+      slot.state.store(outcome, std::memory_order_release);
+      slot.state.notify_all();
+    }
+  } reservation{ switch_slot_, previous };
+
+  if(loop_->stop_requested.load() || !running())
+  {
+    return { 0, ControllerSwitchStatus::kFailed, "Controller manager is stopping" };
+  }
+  std::string error;
+  if(!prepare_switch_plan(request, switch_slot_.plan, error))
+  {
+    return { 0, ControllerSwitchStatus::kFailed, std::move(error) };
+  }
+  if(loop_->stop_requested.load())
+  {
+    return { 0, ControllerSwitchStatus::kFailed, "Controller manager is stopping" };
+  }
+  auto id = switch_slot_.request_id.load(std::memory_order_relaxed) + 1;
+  if(id == 0)
+  {
+    ++id;
+  }
+  switch_slot_.request_id.store(id, std::memory_order_release);
+  reservation.outcome = SwitchState::kPending;
+  return { id, ControllerSwitchStatus::kPending, {} };
+}
+
+std::optional<ControllerSwitchResult> RobotControllerManager::switch_result(std::uint64_t request_id) const
+{
+  if(request_id == 0 || request_id != switch_slot_.request_id.load(std::memory_order_acquire))
+  {
+    return std::nullopt;
+  }
+  const auto state = switch_slot_.state.load(std::memory_order_acquire);
+  if(request_id != switch_slot_.request_id.load(std::memory_order_acquire))
+  {
+    return std::nullopt;
+  }
+  switch(state)
+  {
+    case SwitchState::kPending:
+      return ControllerSwitchResult{ request_id, ControllerSwitchStatus::kPending, {} };
+    case SwitchState::kExecuting:
+      return ControllerSwitchResult{ request_id, ControllerSwitchStatus::kRunning, {} };
+    case SwitchState::kSucceeded:
+      return ControllerSwitchResult{ request_id, ControllerSwitchStatus::kSucceeded, {} };
+    case SwitchState::kActivationFailed:
+      return ControllerSwitchResult{ request_id, ControllerSwitchStatus::kFailed,
+                                     "Controller activation failed, previous controllers restored" };
+    case SwitchState::kDeactivationFailed:
+      return ControllerSwitchResult{ request_id, ControllerSwitchStatus::kFailed,
+                                     "Controller deactivation failed, previous controllers restored" };
+    case SwitchState::kRollbackFailed:
+      return ControllerSwitchResult{ request_id, ControllerSwitchStatus::kFailed,
+                                     "Controller switch could not restore the previous state, stopping control loop" };
+    case SwitchState::kStopped:
+      return ControllerSwitchResult{ request_id, ControllerSwitchStatus::kFailed,
+                                     "Controller manager stopped before completing the switch" };
+    case SwitchState::kIdle:
+    case SwitchState::kPreparing:
+      break;
+  }
+  return std::nullopt;
+}
+
+void RobotControllerManager::process_switch_request() noexcept
+{
+  if(switch_slot_.state.load(std::memory_order_relaxed) != SwitchState::kPending)
+  {
+    return;
+  }
+  if(loop_->stop_requested.load())
+  {
+    return;  // Teardown will finish this request as stopped.
+  }
+  auto pending = SwitchState::kPending;
+  if(!switch_slot_.state.compare_exchange_strong(pending, SwitchState::kExecuting, std::memory_order_acquire))
+  {
+    return;
+  }
+  auto outcome = SwitchState::kRollbackFailed;
+  try
+  {
+    outcome = execute_switch_plan(switch_slot_.plan);
+  }
+  catch(const std::exception& error)
+  {
+    RCLCPP_ERROR(logger_, "Unexpected controller switch failure: %s", error.what());
+  }
+  catch(...)
+  {
+    RCLCPP_ERROR(logger_, "Unexpected controller switch failure");
+  }
+  if(outcome == SwitchState::kRollbackFailed)
+  {
+    RCLCPP_ERROR(logger_, "Controller state is inconsistent after switch, stopping control loop");
+    loop_->stop_requested = true;
+  }
+  switch_slot_.state.store(outcome, std::memory_order_release);
 }
 
 std::shared_ptr<robot_common::MotionTargetPublisher> RobotControllerManager::motion_targets() const
@@ -824,16 +1190,25 @@ bool RobotControllerManager::start()
   }
   loop_->stop_requested = false;
   loop_->owner = std::this_thread::get_id();
-  loop_->phase = LoopPhase::kStarting;
   try
   {
-    if(!rclcpp::ok() || !activate_hardware() || !configure_controllers() || !register_reference_interfaces() ||
-       !activate_controllers(initial_active_controllers_) || loop_->stop_requested.load())
+    // A driver may wait for an external start signal until its ROS context shuts down.
+    // Only controller transitions need the pre-shutdown callback to keep that context alive.
+    const bool hardware_ready = rclcpp::ok() && activate_hardware();
+    loop_->phase = LoopPhase::kStarting;
+    if(!hardware_ready || loop_->stop_requested.load() || !rclcpp::ok() ||
+       !configure_controllers() || !register_reference_interfaces())
     {
       stop_components();
       return false;
     }
-    motion_targets_ = std::make_shared<MotionTargetBuffer>(*resource_manager_, active_controllers_);
+    active_controllers_.reserve(controllers_.size());
+    connect_motion_targets();
+    if(loop_->stop_requested.load() || !activate_controllers(initial_active_controllers_) || loop_->stop_requested.load())
+    {
+      stop_components();
+      return false;
+    }
     robot_state_ = std::make_shared<RobotStateBuffer>(*resource_manager_, state_joint_names_);
     // The host may call shutdown immediately after start(), before the worker has run.
     loop_->owner = std::thread::id{};
@@ -906,7 +1281,12 @@ void RobotControllerManager::run()
     const auto period = previous_time ? time - *previous_time : rclcpp::Duration(rate.period());
     previous_time = time;
 
-    if(!read(time, period) || !update(time, period) || !write(time, period))
+    if(!read(time, period))
+    {
+      return;
+    }
+    process_switch_request();
+    if(loop_->stop_requested.load() || !update(time, period) || !write(time, period))
     {
       return;
     }
@@ -927,7 +1307,7 @@ bool RobotControllerManager::read(const rclcpp::Time& time, const rclcpp::Durati
 
 bool RobotControllerManager::update(const rclcpp::Time& time, const rclcpp::Duration& period)
 {
-  motion_targets_->apply_pending();
+  motion_targets_->acquire_pending();
   // Providers activate first. Update their consumers first to propagate references in this cycle.
   for(const auto* info : active_controllers_ | std::views::reverse)
   {

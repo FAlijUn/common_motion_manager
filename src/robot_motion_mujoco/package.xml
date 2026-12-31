@@ -2,14 +2,18 @@
 <package format="3">
   <name>robot_motion_mujoco</name>
   <version>0.1.0</version>
-  <description>Load the assembled robot into MuJoCo and display it in Studio or simulate.</description>
+  <description>Preview robot models and display live MuJoCo hardware states.</description>
   <maintainer email="zhou.fang@gigaai.cc">zhoufang</maintainer>
   <license>Apache-2.0</license>
   <buildtool_depend>ament_cmake</buildtool_depend>
+  <depend>robot_common</depend>
+  <exec_depend>libvulkan1</exec_depend>
   <depend>rclcpp</depend>
+  <depend>robot_mujoco_interfaces</depend>
   <depend>robot_mujoco_model</depend>
   <depend>robot_task_manager</depend>
   <exec_depend>ament_index_python</exec_depend>
   <exec_depend>launch</exec_depend>
+  <test_depend>ament_cmake_gtest</test_depend>
   <export><build_type>ament_cmake</build_type></export>
 </package>
