@@ -182,6 +182,11 @@ hardware_interface::CallbackReturn MujocoHardware::on_init(const hardware_interf
     hold_acceleration_.resize(scene_->model().nv);
     hold_torque_.resize(scene_->model().nv);
     state_ = HardwareState(joints_.size());
+    state_.joints.name.reserve(joints_.size());
+    for(const auto& joint : joints_)
+    {
+      state_.joints.name.push_back(joint.name);
+    }
     command_ = HardwareCommand(joints_.size());
     submitted_ = HardwareCommand(joints_.size());
     state_buffer_.emplace(state_);
@@ -211,17 +216,16 @@ std::vector<hardware_interface::StateInterface> MujocoHardware::export_state_int
   std::vector<hardware_interface::StateInterface> interfaces;
   for(std::size_t i = 0; i < joints_.size(); ++i)
   {
-    auto& joint = state_.joints[i];
     for(const auto& state : info_.joints[i].state_interfaces)
     {
-      double* value = &joint.effort;
+      double* value = &state_.joints.effort[i];
       if(state.name == hardware_interface::HW_IF_POSITION)
       {
-        value = &joint.position;
+        value = &state_.joints.position[i];
       }
       if(state.name == hardware_interface::HW_IF_VELOCITY)
       {
-        value = &joint.velocity;
+        value = &state_.joints.velocity[i];
       }
       interfaces.emplace_back(joints_[i].name, state.name, value);
     }
@@ -254,11 +258,10 @@ hardware_interface::CallbackReturn MujocoHardware::on_configure(const rclcpp_lif
     return hardware_interface::CallbackReturn::ERROR;
   }
   failed_ = false;
-  if(!publish_state())
+  if(!publish_state() || !receive_state())
   {
     return hardware_interface::CallbackReturn::ERROR;
   }
-  receive_state();
   if(power_on_delay_ > 0.0)
   {
     for(auto& joint : joints_)
@@ -299,13 +302,12 @@ hardware_interface::CallbackReturn MujocoHardware::on_activate(const rclcpp_life
       stop();
       return hardware_interface::CallbackReturn::FAILURE;
     }
-    if(failed_)
+    if(failed_ || !receive_state())
     {
       RCLCPP_ERROR(logger_, "MuJoCo stopped before power-on");
       stop();
       return hardware_interface::CallbackReturn::ERROR;
     }
-    receive_state();
   }
   else
   {
@@ -399,24 +401,22 @@ MujocoHardware::perform_command_mode_switch(const std::vector<std::string>&,
 
 hardware_interface::return_type MujocoHardware::read(const rclcpp::Time&, const rclcpp::Duration&)
 {
-  if(failed_)
-  {
-    return hardware_interface::return_type::ERROR;
-  }
-  receive_state();
-  return hardware_interface::return_type::OK;
+  return !failed_ && receive_state() ? hardware_interface::return_type::OK : hardware_interface::return_type::ERROR;
 }
 
-void MujocoHardware::receive_state()
+bool MujocoHardware::receive_state()
 {
   if(!state_buffer_->try_acquire())
   {
-    return;
+    return true;
   }
-  const auto& frame = state_buffer_->read_buffer();
-  std::copy(frame.joints.begin(), frame.joints.end(), state_.joints.begin());
-  state_.sequence = frame.sequence;
-  state_.stamp = frame.stamp;
+  if(!state_.copy_values_from(state_buffer_->read_buffer()))
+  {
+    RCLCPP_ERROR(logger_, "MuJoCo feedback layout changed during execution");
+    failed_ = true;
+    return false;
+  }
+  return true;
 }
 
 hardware_interface::return_type MujocoHardware::write(const rclcpp::Time&, const rclcpp::Duration&)
@@ -598,9 +598,10 @@ bool MujocoHardware::publish_state()
   for(std::size_t i = 0; i < joints_.size(); ++i)
   {
     const auto& joint = joints_[i];
-    auto& sample = frame.joints[i];
-    sample = { data.qpos[joint.qpos], data.qvel[joint.dof], data.qfrc_applied[joint.dof] };
-    if(!sample.valid())
+    frame.joints.position[i] = data.qpos[joint.qpos];
+    frame.joints.velocity[i] = data.qvel[joint.dof];
+    frame.joints.effort[i] = data.qfrc_applied[joint.dof];
+    if(!frame.valid_joint(i))
     {
       RCLCPP_ERROR(logger_, "Non-finite joint state for %s", joint.name.c_str());
       return false;
@@ -655,10 +656,7 @@ hardware_interface::CallbackReturn MujocoHardware::stop(bool release_support)
   }
   activation_pending_ = false;
   clear_commands();
-  for(auto& joint : state_.joints)
-  {
-    joint.effort = 0.0;
-  }
+  std::fill(state_.joints.effort.begin(), state_.joints.effort.end(), 0.0);
   if(scene_)
   {
     for(const auto& joint : joints_)

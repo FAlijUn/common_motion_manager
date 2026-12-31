@@ -8,7 +8,7 @@ namespace robot_meta_task
 {
 void TaskResources::connect_robot_state(std::shared_ptr<robot_common::RobotStateReader> reader)
 {
-  state_ = robot_common::RobotState(reader ? reader->joint_names().size() : 0);
+  state_ = reader ? reader->make_state() : robot_common::RobotState{};
   reader_ = std::move(reader);
   has_state_ = false;
   clear_motion_targets();

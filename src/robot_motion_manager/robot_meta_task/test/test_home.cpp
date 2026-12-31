@@ -38,7 +38,7 @@ class Channels final : public robot_common::RobotStateReader, public robot_commo
 {
 public:
   Channels(const std::vector<std::string>& joints, const robot_meta_task::HomePose& pose)
-    : RobotStateReader(joints), state(joints.size())
+    : RobotStateReader(joints), state(joints)
   {
     for(const auto& [name, group] : pose.groups)
     {
@@ -47,7 +47,7 @@ public:
       for(const auto& joint : group.joints)
       {
         target.joints.push_back({ joint.joint });
-        state.joints[joint_index(joint.joint)].position = joint.position;
+        state.joints.position[joint_index(joint.joint)] = joint.position;
       }
     }
   }
@@ -234,8 +234,8 @@ TEST_F(Home, StagesOneFrameAcrossTheSequenceTransitionAndStopsAfterSuccess)
   auto home = robot_meta_task::make_home_task(rig.resources, rig.model->urdf_model(), path);
   const auto& arm = rig.pose.groups.at("left_arm");
   const auto& leg = rig.pose.groups.at("left_leg");
-  auto& shoulder = rig.channels->state.joints[rig.resources.joint_index(arm.joints.front().joint)];
-  shoulder.position = -0.3;
+  auto& shoulder = rig.channels->state.joints.position[rig.resources.joint_index(arm.joints.front().joint)];
+  shoulder = -0.3;
   rig.feedback();
   ASSERT_EQ(home->tick(period), robot_meta_task::TaskStatus::kRunning);
   EXPECT_TRUE(rig.channels->published.empty());
@@ -249,7 +249,7 @@ TEST_F(Home, StagesOneFrameAcrossTheSequenceTransitionAndStopsAfterSuccess)
   EXPECT_EQ(frame.at(arm.controller).joints.front().position, -0.3);
   EXPECT_EQ(frame.at(leg.controller).joints.front().position, leg.joints.front().position);
 
-  shoulder.position = arm.joints.front().position;
+  shoulder = arm.joints.front().position;
   rig.feedback();
   ASSERT_EQ(home->tick(rig.pose.stages.at("lower_body").minimum_duration), robot_meta_task::TaskStatus::kRunning);
   ASSERT_TRUE(rig.resources.publish());
@@ -384,8 +384,8 @@ TEST_F(Home, ConfiguredJtcAlsoDrivesWaitingGroupsWithTheirOwnDuration)
   std::ofstream(path) << yaml;
   auto home = robot_meta_task::make_home_task(rig.resources, rig.model->urdf_model(), path);
   const auto& arm = rig.pose.groups.at("left_arm");
-  auto& shoulder = rig.channels->state.joints[rig.resources.joint_index(arm.joints.front().joint)];
-  shoulder.position = -0.3;
+  auto& shoulder = rig.channels->state.joints.position[rig.resources.joint_index(arm.joints.front().joint)];
+  shoulder = -0.3;
   rig.feedback();
   ASSERT_EQ(home->tick(period), robot_meta_task::TaskStatus::kRunning);
   ASSERT_TRUE(rig.resources.publish());

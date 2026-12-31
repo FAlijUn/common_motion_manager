@@ -11,11 +11,14 @@ find_package(robot_common REQUIRED)
 target_link_libraries(my_target PRIVATE robot_common::robot_common)
 ```
 
-## 整机关节状态
+## 关节与 IMU 反馈
 
-[RobotState](include/robot_common/robot_state.hpp) 保存一帧关节反馈，包含帧序号 `sequence`、
-单调时钟时间戳 `stamp` 和按整机顺序排列的 `joints`。旋转关节的位置、速度、反馈力矩使用 rad、rad/s、N·m，
-移动关节的位置、速度、反馈力使用 m、m/s、N。
+[RobotState](include/robot_common/robot_state.hpp) 和硬件层的 `HardwareState` 共用
+[StateFrame](include/robot_common/state_frame.hpp) 的存储。数据直接写入 ROS 2 官方消息，进程内仍通过三缓冲交换，不要求启动话题发布器。
+
+- `joints` 是一条 `sensor_msgs::msg::JointState`，`name[i]`、`position[i]`、`velocity[i]` 和 `effort[i]` 对应同一关节。旋转关节使用 rad、rad/s、N·m，移动关节使用 m、m/s、N。
+- `imus` 为 `std::vector<sensor_msgs::msg::Imu>`，通过 `header.frame_id` 区分传感器。读取端初始化时可以传入固定的 IMU 坐标系列表。尚未采集的分量对应的协方差数组首元素为 `-1`，全零表示协方差未知。当前 MuJoCo 硬件尚未接入 IMU 采样，实际运行时 `imus` 为空。
+- `sequence` 用于识别跳帧，`stamp` 使用单调时钟判断本机数据时效。消息的 `header.stamp` 保留数据源提供的时间，未提供时为零。发布到 ROS 话题前应按实际采样时间填写消息头。
 
 [RobotStateReader](include/robot_common/robot_state_reader.hpp) 由具体数据源实现 `try_acquire()`。
 构造时传入装配后模型的有序关节名列表。每个名称必须非空且唯一，切换控制器不改变该顺序。
@@ -26,17 +29,25 @@ target_link_libraries(my_target PRIVATE robot_common::robot_common)
 
 // reader 由宿主注入。任务初始化时解析名称、分配一次存储。
 const auto index = reader.joint_index("waist_yaw_joint");
-robot_common::RobotState state(reader.joint_names().size());
+auto state = reader.make_state();
 
 // 单个任务线程按需获取最新未读帧。
 if(reader.try_read(state))
 {
-  const auto& waist = state.joints[index];
-  // 使用 waist.position、waist.velocity 和 waist.effort。
+  const double position = state.joints.position[index];
+  const double velocity = state.joints.velocity[index];
+  const double effort = state.joints.effort[index];
+  for(const auto& imu : state.imus)
+  {
+    if(imu.header.frame_id == "imu_in_pelvis" && imu.angular_velocity_covariance[0] != -1.0)
+    {
+      const double gyro_z = imu.angular_velocity.z;
+    }
+  }
 }
 ```
 
-读取时只复制最新的完整帧到调用方的存储。无新帧、输入或输出关节数不符、反馈包含 NaN 或无穷值时，
+`make_state()` 在初始化时写入关节名称、IMU 坐标系并分配数组。运行时只复制数值。无新帧、关节数组不完整、名称顺序不符、IMU 布局不匹配或关节反馈包含 NaN 或无穷值时，
 `try_read()` 返回 `false`，保留原快照。输出尺寸错误时不会消费新帧。首次成功前的默认值不能用作实际反馈。
 首次读取成功后，任务可用 `state.is_stale(timeout)` 根据 `stamp` 判断快照是否过期，`sequence` 用于识别跳帧。
 
@@ -46,22 +57,24 @@ if(reader.try_read(state))
 #include <robot_common/robot_state.hpp>
 #include <robot_common/triple_buffer.hpp>
 
-robot_common::TripleBuffer<robot_common::JointState> feedback;
+const std::vector<std::string> names{ "waist_yaw_joint" };
+robot_common::TripleBuffer feedback{ robot_common::RobotState(names) };
 
 // 硬件接收线程
 void publish_state(double q, double dq, double tau)
 {
-  feedback.write_buffer() = { q, dq, tau };
+  auto& frame = feedback.write_buffer();
+  frame.joints.position[0] = q;
+  frame.joints.velocity[0] = dq;
+  frame.joints.effort[0] = tau;
+  frame.stamp = std::chrono::steady_clock::now();
   feedback.publish();
 }
 
-// 控制线程
-void read_state(robot_common::JointState& state)
+// 控制线程，state 按相同布局预分配
+bool read_state(robot_common::RobotState& state)
 {
-  if(feedback.try_acquire())
-  {
-    state = feedback.read_buffer();
-  }
+  return feedback.try_acquire() && state.copy_values_from(feedback.read_buffer());
 }
 ```
 

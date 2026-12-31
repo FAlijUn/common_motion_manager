@@ -2,8 +2,10 @@ cmake_minimum_required(VERSION 3.16)
 project(robot_common LANGUAGES CXX)
 
 find_package(ament_cmake REQUIRED)
+find_package(sensor_msgs REQUIRED)
 
 add_library(${PROJECT_NAME} INTERFACE)
+target_link_libraries(${PROJECT_NAME} INTERFACE sensor_msgs::sensor_msgs__rosidl_generator_cpp)
 target_compile_features(${PROJECT_NAME} INTERFACE cxx_std_17)
 target_include_directories(${PROJECT_NAME} INTERFACE
   $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>
@@ -21,4 +23,5 @@ endif()
 install(DIRECTORY include/ DESTINATION include)
 install(TARGETS ${PROJECT_NAME} EXPORT export_${PROJECT_NAME})
 ament_export_targets(export_${PROJECT_NAME})
+ament_export_dependencies(sensor_msgs)
 ament_package()

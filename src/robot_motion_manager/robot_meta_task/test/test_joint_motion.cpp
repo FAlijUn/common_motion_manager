@@ -9,7 +9,7 @@ namespace
 class Channels final : public robot_common::RobotStateReader, public robot_common::MotionTargetPublisher
 {
 public:
-  Channels() : RobotStateReader({ "wrist", "knee", "elbow" })
+  Channels() : RobotStateReader({ "wrist", "knee", "elbow" }, { "imu_in_pelvis" })
   {
   }
 
@@ -26,7 +26,7 @@ public:
 
   std::vector<robot_common::MotionTarget> groups{ { "arm", { { "elbow" }, { "wrist" } } }, { "leg", { { "knee" } } } };
   std::vector<robot_common::MotionTarget> published;
-  robot_common::RobotState frame{ 3 };
+  robot_common::RobotState frame = make_state();
   bool pending{};
 
 private:
@@ -56,6 +56,23 @@ protected:
   robot_meta_task::JointGroupTarget leg{ "leg", { { "knee", 0.7 } } };
 };
 
+TEST_F(JointMotionTest, TaskResourcesCachesImuFeedbackAlongsideJoints)
+{
+  auto& imu = channels->frame.imus.at(0);
+  imu.linear_acceleration.z = 9.81;
+  imu.linear_acceleration_covariance[0] = 0.0;
+  channels->pending = true;
+  const auto* state = resources.read_state();
+  ASSERT_NE(state, nullptr);
+  ASSERT_EQ(state->imus.size(), 1u);
+  EXPECT_EQ(state->imus[0].header.frame_id, "imu_in_pelvis");
+  EXPECT_EQ(state->joints.name, channels->joint_names());
+  imu.linear_acceleration.z = 8.0;
+  EXPECT_DOUBLE_EQ(resources.read_state()->imus[0].linear_acceleration.z, 9.81);
+  channels->pending = true;
+  EXPECT_DOUBLE_EQ(resources.read_state()->imus[0].linear_acceleration.z, 8.0);
+}
+
 TEST_F(JointMotionTest, CapturesAndChecksInCommandOrderAgainstCachedWholeRobotFeedback)
 {
   robot_meta_task::JointMotion motion(resources, arm, std::chrono::seconds(5));
@@ -63,9 +80,9 @@ TEST_F(JointMotionTest, CapturesAndChecksInCommandOrderAgainstCachedWholeRobotFe
   EXPECT_THROW(motion.capture_positions(initial), std::runtime_error);
   EXPECT_FALSE(motion.settled(arm.joints, 0.01, 0.05));
   auto& frame = channels->frame;
-  frame.joints[0] = { -0.1, 0.0, 1.0 };
-  frame.joints[1] = { 0.9, 3.0, 2.0 };
-  frame.joints[2] = { 0.3, -0.5, 3.0 };
+  frame.joints.position = { -0.1, 0.9, 0.3 };
+  frame.joints.velocity = { 0.0, 3.0, -0.5 };
+  frame.joints.effort = { 1.0, 2.0, 3.0 };
   frame.stamp = std::chrono::steady_clock::now();
   channels->pending = true;
   motion.capture_positions(initial);
@@ -75,14 +92,14 @@ TEST_F(JointMotionTest, CapturesAndChecksInCommandOrderAgainstCachedWholeRobotFe
   EXPECT_DOUBLE_EQ(initial[0].velocity, 0.0);
   EXPECT_DOUBLE_EQ(initial[0].effort, 0.0);
   EXPECT_TRUE(motion.settled(arm.joints, 0.01, 0.05));
-  frame.joints[0].velocity = 0.06;
+  frame.joints.velocity[0] = 0.06;
   channels->pending = true;
   EXPECT_FALSE(motion.settled(arm.joints, 0.01, 0.05));
-  frame.joints[0].velocity = 0.0;
-  frame.joints[2].position += 0.02;
+  frame.joints.velocity[0] = 0.0;
+  frame.joints.position[2] += 0.02;
   channels->pending = true;
   EXPECT_FALSE(motion.settled(arm.joints, 0.01, 0.05));
-  frame.joints[2].position = 0.3;
+  frame.joints.position[2] = 0.3;
   frame.stamp -= std::chrono::seconds(10);
   channels->pending = true;
   EXPECT_FALSE(motion.settled(arm.joints, 0.01, 0.05));

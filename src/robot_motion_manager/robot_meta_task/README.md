@@ -62,8 +62,9 @@ const auto waist = resources.joint_index("waist_yaw_joint");
 const auto* state = resources.read_state();
 if(state && !state->is_stale(std::chrono::milliseconds(100)))
 {
-  const auto& joint = state->joints[waist];
-  // 使用 joint.position、joint.velocity 和 joint.effort。
+  const double position = state->joints.position[waist];
+  const double velocity = state->joints.velocity[waist];
+  const double effort = state->joints.effort[waist];
 }
 ```
 

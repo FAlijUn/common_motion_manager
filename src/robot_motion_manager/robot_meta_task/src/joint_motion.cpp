@@ -70,7 +70,7 @@ void JointMotion::capture_positions(std::span<JointTarget> targets) const
   }
   for(std::size_t i = 0; i < targets.size(); ++i)
   {
-    targets[i].position = state->joints[state_indices_[i]].position;
+    targets[i].position = state->joints.position[state_indices_[i]];
     targets[i].velocity = 0;
     targets[i].effort = 0;
   }
@@ -125,9 +125,9 @@ bool JointMotion::settled(std::span<const JointTarget> targets, double position_
   }
   for(std::size_t i = 0; i < targets.size(); ++i)
   {
-    const auto& joint = state->joints[state_indices_[i]];
-    if(std::abs(joint.position - targets[i].position) > position_tolerance ||
-       std::abs(joint.velocity - targets[i].velocity) > velocity_tolerance)
+    const auto index = state_indices_[i];
+    if(std::abs(state->joints.position[index] - targets[i].position) > position_tolerance ||
+       std::abs(state->joints.velocity[index] - targets[i].velocity) > velocity_tolerance)
     {
       return false;
     }

@@ -58,8 +58,8 @@ protected:
     const auto* state = task.read_state();
     ASSERT_NE(state, nullptr);
     EXPECT_FALSE(state->is_stale(std::chrono::milliseconds(100)));
-    EXPECT_EQ(state->joints.size(), 29u);
-    EXPECT_LT(task.joint_index("left_knee_joint"), state->joints.size());
+    EXPECT_EQ(state->joints.name.size(), 29u);
+    EXPECT_LT(task.joint_index("left_knee_joint"), state->joints.name.size());
     const auto& leg = task.motion_target_layout("left_leg_controller");
     ASSERT_EQ(leg.joints.size(), 6u);
     task.add_motion_target(leg);

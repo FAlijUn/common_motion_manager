@@ -87,12 +87,12 @@ ros2 service call /mujoco/support/enable std_srvs/srv/Trigger '{}'
 
 MuJoCo 和 CAN 驱动可以通过 C++17 头文件目标 `robot_motion_hardware::hardware_frames` 共享以下类型。
 
-| 类型 | 每个关节的数据 |
+| 类型 | 帧内容 |
 | --- | --- |
-| [HardwareState](include/robot_motion_hardware/hardware_state.hpp) | `JointState` 包含位置、速度和反馈力矩 |
+| [HardwareState](include/robot_motion_hardware/hardware_state.hpp) | `sensor_msgs::msg::JointState` 保存整组关节反馈，`imus` 容纳多个 `sensor_msgs::msg::Imu` |
 | [HardwareCommand](include/robot_motion_hardware/hardware_command.hpp) | 复用 `JointCommand`，包含目标位置、目标速度、前馈力矩、kp 和 kd |
 
-两种帧的 `joints[i]` 均对应 `HardwareInfo::joints[i]`。驱动在初始化时建立关节索引与 MuJoCo 地址或 CAN 电机 ID 的映射。
+反馈帧的 `joints.position[i]`、`joints.velocity[i]`、`joints.effort[i]` 和指令帧的 `joints[i]` 均对应 `HardwareInfo::joints[i]`。驱动在初始化时建立关节索引与 MuJoCo 地址或 CAN 电机 ID 的映射。
 使用 [TripleBuffer](../robot_motion_core/robot_common/README.md) 时，可按实际关节数一次分配每个槽位的存储。
 
 ```cpp
@@ -100,13 +100,17 @@ MuJoCo 和 CAN 驱动可以通过 C++17 头文件目标 `robot_motion_hardware::
 #include <robot_motion_hardware/hardware_command.hpp>
 #include <robot_motion_hardware/hardware_state.hpp>
 
-// 初始化时从 HardwareInfo 获取关节数
-const auto count = info.joints.size();
-robot_common::TripleBuffer feedback{ robot_motion_hardware::HardwareState(count) };
-robot_common::TripleBuffer commands{ robot_motion_hardware::HardwareCommand(count) };
+// 初始化时按 HardwareInfo 顺序设置名称。可用第二个参数指定 IMU 坐标系列表。
+std::vector<std::string> names;
+for(const auto& joint : info.joints)
+{
+  names.push_back(joint.name);
+}
+robot_common::TripleBuffer feedback{ robot_motion_hardware::HardwareState(names) };
+robot_common::TripleBuffer commands{ robot_motion_hardware::HardwareCommand(names.size()) };
 ```
 
-每次发布前，生产者按索引写完整帧，保持 `joints` 长度不变。CAN 驱动先在接收线程中收齐本帧数据。
+当前 MuJoCo 插件采集关节反馈，`imus` 为空。每次发布前，生产者按索引写完整帧，保持数组长度、关节名与传感器坐标系不变。CAN 驱动先在接收线程中收齐本帧数据。
 反馈和指令各自维护递增的 `sequence`，初值为零。生产者在槽位外维护计数器，避免轮换槽位时重复编号。
 `stamp` 使用主机的 `std::chrono::steady_clock`，分别记录反馈采样或接收时刻、指令生成时刻，供本机判断数据时效。
 

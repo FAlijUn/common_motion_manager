@@ -6,7 +6,7 @@
 namespace robot_controller_manager
 {
 RobotStateBuffer::RobotStateBuffer(hardware_interface::ResourceManager& hardware, std::vector<std::string> names)
-  : RobotStateReader(std::move(names)), buffer_(robot_common::RobotState(joint_names().size()))
+  : RobotStateReader(std::move(names)), buffer_(make_state())
 {
   joints_.reserve(joint_names().size());
   for(const auto& name : joint_names())
@@ -27,7 +27,9 @@ void RobotStateBuffer::publish()
   for(std::size_t i = 0; i < joints_.size(); ++i)
   {
     const auto& joint = joints_[i];
-    frame.joints[i] = { joint.position.get_value(), joint.velocity.get_value(), joint.effort.get_value() };
+    frame.joints.position[i] = joint.position.get_value();
+    frame.joints.velocity[i] = joint.velocity.get_value();
+    frame.joints.effort[i] = joint.effort.get_value();
   }
   // These identify a control-loop snapshot, independent of the device's sampling rate.
   frame.sequence = ++sequence_;

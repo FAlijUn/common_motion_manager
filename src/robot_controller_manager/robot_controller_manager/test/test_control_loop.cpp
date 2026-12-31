@@ -515,7 +515,7 @@ TEST_F(ControlLoopTest, SuccessfulReadsPublishOnlyTheLatestCompleteFeedback)
   drive.fail_read = 4;
   ASSERT_NO_FATAL_FAILURE(prepare_interfaces());
   auto reader = bind_state_reader();
-  robot_common::RobotState state(1);
+  auto state = reader->make_state();
   EXPECT_FALSE(reader->try_read(state));
   const auto start = std::chrono::steady_clock::now();
   ASSERT_TRUE(read_once());
@@ -525,9 +525,9 @@ TEST_F(ControlLoopTest, SuccessfulReadsPublishOnlyTheLatestCompleteFeedback)
   EXPECT_EQ(state.sequence, 3u);
   EXPECT_GE(state.stamp, start);
   EXPECT_LE(state.stamp, std::chrono::steady_clock::now());
-  EXPECT_DOUBLE_EQ(state.joints[0].position, 3.0);
-  EXPECT_DOUBLE_EQ(state.joints[0].velocity, -3.0);
-  EXPECT_DOUBLE_EQ(state.joints[0].effort, 6.0);
+  EXPECT_DOUBLE_EQ(state.joints.position[0], 3.0);
+  EXPECT_DOUBLE_EQ(state.joints.velocity[0], -3.0);
+  EXPECT_DOUBLE_EQ(state.joints.effort[0], 6.0);
   EXPECT_FALSE(reader->try_read(state));
   ASSERT_FALSE(read_once());
   EXPECT_FALSE(reader->try_read(state));
@@ -551,21 +551,21 @@ TEST_F(ControlLoopTest, TaskResourcesRefreshOnDemandAndRetainTheLastValidSnapsho
   const auto* first = task.read_state();
   ASSERT_NE(first, nullptr);
   const auto stamp = first->stamp;
-  const auto* storage = first->joints.data();
+  const auto* storage = first->joints.position.data();
   const auto* cached = task.read_state();
   ASSERT_EQ(cached, first);
   EXPECT_EQ(cached->sequence, 1u);
   EXPECT_EQ(cached->stamp, stamp);
-  EXPECT_DOUBLE_EQ(cached->joints.at(drive).position, 1.0);
+  EXPECT_DOUBLE_EQ(cached->joints.position.at(drive), 1.0);
 
   ASSERT_TRUE(read_once());
   ASSERT_TRUE(read_once());
   EXPECT_EQ(first->sequence, 1u);
   const auto* latest = task.read_state();
   ASSERT_NE(latest, nullptr);
-  EXPECT_EQ(latest->joints.data(), storage);
+  EXPECT_EQ(latest->joints.position.data(), storage);
   EXPECT_EQ(latest->sequence, 3u);
-  EXPECT_DOUBLE_EQ(latest->joints.at(drive).position, 3.0);
+  EXPECT_DOUBLE_EQ(latest->joints.position.at(drive), 3.0);
 
   task.connect_robot_state(bind_state_reader());
   EXPECT_EQ(task.read_state(), nullptr);
@@ -583,7 +583,7 @@ TEST_F(ControlLoopTest, TaskThreadReceivesConsistentSnapshotsWithoutActiveContro
   auto reader = manager.robot_state();
   ASSERT_TRUE(reader);
   ASSERT_EQ(reader->joint_names(), std::vector<std::string>{ "drive" });
-  robot_common::RobotState state(1);
+  auto state = reader->make_state();
   const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(2);
   std::uint64_t last = 0;
   int received = 0;
@@ -594,9 +594,9 @@ TEST_F(ControlLoopTest, TaskThreadReceivesConsistentSnapshotsWithoutActiveContro
       EXPECT_GT(state.sequence, last);
       last = state.sequence;
       const double sample = static_cast<double>(state.sequence);
-      EXPECT_DOUBLE_EQ(state.joints[0].position, sample);
-      EXPECT_DOUBLE_EQ(state.joints[0].velocity, -sample);
-      EXPECT_DOUBLE_EQ(state.joints[0].effort, 2.0 * sample);
+      EXPECT_DOUBLE_EQ(state.joints.position[0], sample);
+      EXPECT_DOUBLE_EQ(state.joints.velocity[0], -sample);
+      EXPECT_DOUBLE_EQ(state.joints.effort[0], 2.0 * sample);
       ++received;
     }
     std::this_thread::sleep_for(std::chrono::milliseconds(1));
@@ -621,10 +621,11 @@ TEST_F(ControlLoopTest, StateBufferBindsInModelOrderAndClosesWithUnreadFeedback)
   a.position = 1.5;
   b.position = -0.5;
   buffer.publish();
-  robot_common::RobotState state(2);
+  auto state = buffer.make_state();
+  EXPECT_EQ(state.joints.name, (std::vector<std::string>{ "b", "a" }));
   ASSERT_TRUE(buffer.try_read(state));
-  EXPECT_DOUBLE_EQ(state.joints[0].position, -0.5);
-  EXPECT_DOUBLE_EQ(state.joints[1].position, 1.5);
+  EXPECT_DOUBLE_EQ(state.joints.position[0], -0.5);
+  EXPECT_DOUBLE_EQ(state.joints.position[1], 1.5);
   buffer.publish();
   buffer.close();
   EXPECT_FALSE(buffer.try_read(state));
@@ -645,7 +646,7 @@ TEST_F(ControlLoopTest, JointMotionUsesBothTaskChannelsAndWaitsForHostPublicatio
   ASSERT_NE(state, nullptr);
   for(const auto& target : waist.joints)
   {
-    EXPECT_DOUBLE_EQ(target.position, state->joints.at(task.joint_index(target.joint)).position);
+    EXPECT_DOUBLE_EQ(target.position, state->joints.position.at(task.joint_index(target.joint)));
   }
   waist.joints[0].position = 0.2;
   motion.command(waist.joints);
@@ -845,14 +846,14 @@ TEST_F(ControlLoopTest, ConfiguresOnlyAssembledControllerGroupsOnStart)
     ASSERT_TRUE(reader);
     EXPECT_EQ(reader->joint_names(), model->actuated_joint_names());
     ASSERT_EQ(reader->joint_names().size(), tool == "unitree_g1" ? 43u : 29u);
-    robot_common::RobotState state(reader->joint_names().size());
+    auto state = reader->make_state();
     const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(2);
     while(!reader->try_read(state) && std::chrono::steady_clock::now() < deadline)
     {
       std::this_thread::sleep_for(std::chrono::milliseconds(1));
     }
     EXPECT_GT(state.sequence, 0u);
-    EXPECT_TRUE(state.joints.at(reader->joint_index("waist_yaw_joint")).valid());
+    EXPECT_TRUE(state.valid_joint(reader->joint_index("waist_yaw_joint")));
     manager.stop();
     EXPECT_FALSE(reader->try_read(state));
     check_claims(false);

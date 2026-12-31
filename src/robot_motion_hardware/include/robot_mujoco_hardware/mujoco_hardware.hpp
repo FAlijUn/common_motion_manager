@@ -88,7 +88,7 @@ private:
   void update_hold(const HardwareCommand& frame);
   bool publish_state();
   void publish_mujoco_state();
-  void receive_state();
+  bool receive_state();
   void publish_command();
   void clear_commands();
   hardware_interface::CallbackReturn stop(bool release_support = true);

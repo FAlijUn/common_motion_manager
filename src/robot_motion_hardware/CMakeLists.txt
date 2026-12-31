@@ -24,7 +24,7 @@ target_include_directories(joint_command INTERFACE
   $<INSTALL_INTERFACE:include>)
 
 add_library(hardware_frames INTERFACE)
-target_link_libraries(hardware_frames INTERFACE joint_command)
+target_link_libraries(hardware_frames INTERFACE joint_command robot_common::robot_common)
 
 # The host only links the description builder. ResourceManager loads the driver via pluginlib.
 add_library(${PROJECT_NAME} SHARED src/hardware_description.cpp)
