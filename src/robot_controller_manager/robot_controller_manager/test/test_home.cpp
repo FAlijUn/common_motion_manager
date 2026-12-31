@@ -41,13 +41,29 @@ protected:
     }
     const auto model = robot_model_interface::RobotModelFactory::create(config);
     const auto pose = robot_meta_task::load_home_pose(model->urdf_model());
-    robot_controller_manager::RobotControllerManager manager;
-    ASSERT_TRUE(manager.initialize(config, *model));
-    ASSERT_TRUE(manager.start());
+    auto manager = std::make_shared<robot_controller_manager::RobotControllerManager>();
+    ASSERT_TRUE(manager->initialize(config, *model));
+    ASSERT_TRUE(manager->start());
 
     robot_meta_task::TaskResources resources;
-    resources.connect_robot_state(manager.robot_state());
-    resources.connect_motion_targets(manager.motion_targets());
+    resources.connect_robot_state(manager->robot_state());
+    resources.connect_motion_targets(manager->motion_targets());
+    resources.connect_controller_switcher(manager);
+    if(arms_only)
+    {
+      // Home must restore the arm route before its first command while the waist stays independently driven.
+      const auto request = manager->switch_controllers({ {}, { "upper_body_passthrough_controller" } });
+      ASSERT_NE(request.request_id, 0u) << request.message;
+      auto result = manager->switch_result(request.request_id);
+      const auto limit = std::chrono::steady_clock::now() + std::chrono::seconds(2);
+      while(result && !result->finished() && std::chrono::steady_clock::now() < limit)
+      {
+        std::this_thread::sleep_for(std::chrono::milliseconds(2));
+        result = manager->switch_result(request.request_id);
+      }
+      ASSERT_TRUE(result);
+      ASSERT_EQ(result->status, robot_common::ControllerSwitchStatus::kSucceeded) << result->message;
+    }
     auto home = robot_meta_task::make_home_task(resources, model->urdf_model(), {},
                                                 arms_only ? "upper_body_home.xml" : "home.xml");
     std::map<std::string, robot_meta_task::JointMotion> motions;
@@ -71,7 +87,7 @@ protected:
     auto previous = std::chrono::steady_clock::now() - period;
     do
     {
-      ASSERT_TRUE(manager.running());
+      ASSERT_TRUE(manager->running());
       const auto now = std::chrono::steady_clock::now();
       home->tick(now - previous);
       previous = now;
@@ -79,7 +95,14 @@ protected:
       {
         motions.at("waist").command(pose.groups.at("waist").joints);
       }
-      ASSERT_TRUE(resources.publish()) << home->error();
+      if(resources.has_motion_targets())
+      {
+        ASSERT_TRUE(resources.publish()) << home->error();
+      }
+      else
+      {
+        ASSERT_EQ(home->current_stage(), "switch_controllers") << home->error();
+      }
       rate.sleep();
     } while(home->status() == robot_meta_task::TaskStatus::kRunning);
     ASSERT_EQ(home->status(), robot_meta_task::TaskStatus::kSucceeded) << home->error();
@@ -114,7 +137,7 @@ protected:
       EXPECT_TRUE(motion.settled(pose.groups.at(name).joints, pose.position_tolerance, pose.velocity_tolerance))
           << name;
     }
-    manager.stop();
+    manager->stop();
   }
 };
 

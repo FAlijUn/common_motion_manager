@@ -9,6 +9,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <set>
 #include <stdexcept>
 #include <unordered_set>
 #include <utility>
@@ -124,6 +125,23 @@ struct HomeExecution
     {
       throw std::runtime_error("Missing or stale robot state for Home");
     }
+  }
+
+  std::vector<std::string> required_controllers() const
+  {
+    // Only instantiated MoveToHome stages participate, including groups held during the first stage.
+    std::set<std::string> controllers;
+    for(const auto& [name, group] : groups)
+    {
+      const auto& target = pose.groups.at(name).controller;
+      const auto route = pose.passthrough_by_controller.find(target);
+      if(route == pose.passthrough_by_controller.end())
+      {
+        throw std::invalid_argument("Missing Home pass-through controller for " + target);
+      }
+      controllers.insert(route->second);
+    }
+    return { controllers.begin(), controllers.end() };
   }
 
   TaskResources& resources;
@@ -314,6 +332,13 @@ HomePose load_home_pose(const urdf::Model& model, const std::filesystem::path& f
       throw std::invalid_argument("Home settle time exceeds timeout");
     }
     const auto mapping = robot_config::ConfigLoad::load_robot_groups(directory / "robot_groups.yaml");
+    for(const auto& [name, route] : mapping.passthrough_controllers)
+    {
+      for(const auto& controller : route.controllers)
+      {
+        pose.passthrough_by_controller.emplace(controller, name);
+      }
+    }
     std::unordered_set<std::string> selected;
     if(const auto filter = home["groups"])
     {
@@ -437,6 +462,15 @@ std::unique_ptr<TaskRunner> build_home_tree(TaskResources& resources, HomePose p
   auto execution = std::make_shared<HomeExecution>(resources, std::move(pose));
   auto context = std::make_shared<TaskContext>();
   BT::BehaviorTreeFactory factory;
+  factory.registerSimpleAction("PrepareHome", [execution](BT::TreeNode& node) {
+    execution->require_feedback();
+    const auto output = node.setOutput("controllers", execution->required_controllers());
+    if(!output)
+    {
+      throw std::runtime_error(output.error());
+    }
+    return BT::NodeStatus::SUCCESS;
+  }, { BT::OutputPort<std::vector<std::string>>("controllers") });
   register_switch_controllers(factory, resources, context);
   factory.registerNodeType<MoveToHome>("MoveToHome", context, execution);
   const auto tree = share() / "xml/home" / (tree_file.empty() ? "home.xml" : tree_file);

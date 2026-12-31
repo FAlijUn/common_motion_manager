@@ -4,6 +4,8 @@
 
   <BehaviorTree ID="Home">
     <Sequence>
+      <PrepareHome controllers="{home_controllers}"/>
+      <SwitchControllers name="switch_controllers" activate="{home_controllers}"/>
       <SubTree ID="LowerBodyHome"/>
       <SubTree ID="UpperBodyHome"/>
     </Sequence>

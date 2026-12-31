@@ -34,7 +34,8 @@ ros2 action send_goal /robot_task_manager/execute_task robot_task_msg/action/Exe
 
 `initialize_control()` 启动控制循环后，将整机反馈、运动目标发布和控制器切换连接到同一个
 [`TaskResources`](../robot_meta_task/README.md#在任务中请求控制器切换)。任务在进程内提交切换请求，
-在后续 tick 查询结果。切换请求复用控制器管理器的单槽位。当前 Home 的行为树保持不变。
+在后续 tick 查询结果。Home 根据实际参与的组自动申请 `robot_groups.yaml` 中的透传控制器，成功后才开始回位。
+切换失败时 Action 返回 `EXECUTION_FAILED` 并附上原因。任务结束后保留当前控制器。
 `shutdown_control()` 先等待任务线程退出，再断开资源并销毁控制器管理器。
 
 ## 调度与取消
@@ -42,7 +43,7 @@ ros2 action send_goal /robot_task_manager/execute_task robot_task_msg/action/Exe
 1. Action 回调在互斥锁保护下预留唯一槽位。任务线程未启动、任务名未知或已有任务占用槽位时，直接拒绝请求，不排队、不抢占。
 2. ROS 确认接收后，任务线程通过 `TaskFactory` 创建行为树。默认以 100 Hz 调用 `tick()`，每个周期最多发布一帧运动目标。参数错误以 `ABORTED` 返回，具体原因见 `message`。
 3. Action 的反馈定时器每 50 ms 取一次最新进度。`current_stage` 表示当前阶段，`elapsed_time` 以秒计。代码在锁外执行行为树、发布目标、发送反馈和结果。
-4. 取消只针对当前目标。任务尚未创建时可以直接取消。运行中的 Home 会停止行为树并提交所选组的清零指令。清零帧发布失败会返回失败。发布成功只表示控制通道已接收指令。
+4. 取消只针对当前目标。在 `switch_controllers` 阶段取消时，Home 停止等待，不撤销已提交的切换，也不发送关节指令。运动阶段取消时，Home 提交所选组的清零指令。清零帧发布失败会返回失败。发布成功只表示控制通道已接收指令。
 5. 任务结束后销毁行为树，服务端取走结果并释放槽位。终态后不再刷新目标。没有新指令时，控制器会按 `command_timeout` 清零。`MujocoHardware` 收到清零的阻抗指令后重新保持当前关节位置。
 
 `result` 保存任务最后进入的阶段，未进入任何阶段时为空。`error_code` 的取值见下表。

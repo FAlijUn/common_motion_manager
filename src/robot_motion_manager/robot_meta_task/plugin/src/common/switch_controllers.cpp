@@ -30,6 +30,10 @@ public:
 private:
   BT::NodeStatus fail(const std::string& reason)
   {
+    if(context_)
+    {
+      context_->failure_reason = reason;
+    }
     if(config().output_ports.contains("message"))
     {
       setOutput("message", reason);

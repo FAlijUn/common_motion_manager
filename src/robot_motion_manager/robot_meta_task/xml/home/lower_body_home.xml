@@ -1,4 +1,11 @@
-<root BTCPP_format="4" main_tree_to_execute="LowerBodyHome">
+<root BTCPP_format="4" main_tree_to_execute="StandaloneLowerBodyHome">
+  <BehaviorTree ID="StandaloneLowerBodyHome">
+    <Sequence>
+      <PrepareHome controllers="{home_controllers}"/>
+      <SwitchControllers name="switch_controllers" activate="{home_controllers}"/>
+      <SubTree ID="LowerBodyHome"/>
+    </Sequence>
+  </BehaviorTree>
   <BehaviorTree ID="LowerBodyHome">
     <MoveToHome stage="lower_body"/>
   </BehaviorTree>

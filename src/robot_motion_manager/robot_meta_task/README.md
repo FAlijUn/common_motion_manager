@@ -1,6 +1,6 @@
 # G1 Home 回位任务
 
-[home.xml](xml/home/home.xml) 使用 `Sequence`，在骨盆已有支撑时依次执行两个子树。
+[home.xml](xml/home/home.xml) 使用 `Sequence`。在骨盆已有支撑时，`PrepareHome` 先检查关节反馈，再根据实际装配、任务的 `groups` 和当前子树选出所需的透传控制器。`SwitchControllers` 一次申请这批控制器，成功后才采样起始姿态并依次执行两个子树。
 
 1. [LowerBodyHome](xml/home/lower_body_home.xml) 让双腿和腰回位。等待期间，上半身保持任务开始时采样的关节位置。
 2. [UpperBodyHome](xml/home/upper_body_home.xml) 让双臂和已安装的灵巧手回位。此时持续刷新下半身目标，所有参与回位的组都稳定后才返回成功。
@@ -45,7 +45,9 @@ home:
   groups: [left_arm, right_arm]
 ```
 
-此时 Home 只向左右臂控制器提交目标，只等待双臂到位。腰、腿和手仍由原控制者管理。
+此时 Home 只申请 `upper_body_passthrough_controller`，只向左右臂提交目标。腰、腿和手仍由原控制者管理。如果原控制器还同时负责其他部位，无法完整交接时，切换会失败，Home 不会发送关节目标。
+
+透传实例以 [robot_groups.yaml](../../robot_config/config/unitree_g1/robot_groups.yaml) 的 `passthrough_controllers` 为准。控制权按整个实例切换，回零指令只发给选中的组。例如只选左臂仍会申请双臂共用的透传实例。只选腰也会申请双腿和腰共用的实例。调用方须确保受影响的其他关节有支撑。
 
 在 G1 仿真中，仅让双臂回位时，尚未接管的腰部由 `MujocoHardware` 保持。要让腰部主动回位，可将 `waist` 加入回位列表。
 
@@ -85,7 +87,7 @@ if(state && !state->is_stale(std::chrono::milliseconds(100)))
    在 `kSucceeded` 或 `kFailed` 时处理结果。不要在同一个 tick 内循环等待或重复提交。
 
 断开连接后，提交返回失败，查询返回 `std::nullopt`。未知或过期的 ID 也返回 `std::nullopt`。
-每次重新初始化控制系统后，应丢弃旧请求 ID。Home 不会自动提交切换请求。
+每次重新初始化控制系统后，应丢弃旧请求 ID。Home 只在开始时申请控制权，任务结束后不会自动切回原控制器。
 
 ### 在行为树中只指定目标控制器
 
@@ -151,14 +153,15 @@ const bool accepted = resources.publish();
 
 ## 在任务线程执行 Home
 
-独立运行 Home 时，只需将反馈和运动目标两个通道连接到同一个 `TaskResources`。创建任务时会校验各组是否可写、关节顺序和反馈索引。资源对象必须比任务存活更久。控制器重启后，重新连接通道并重建任务。
+独立运行 Home 时，将关节反馈、运动目标和控制器切换接口连接到同一个 `TaskResources`。下面的 `controller_manager` 是已经启动的管理器的 `shared_ptr`。资源和管理器必须比任务存活更久。控制器管理器重启后，重新连接通道并重建任务。
 
 ```cpp
 #include <home/home.hpp>
 
 robot_meta_task::TaskResources resources;
-resources.connect_robot_state(controller_manager.robot_state());
-resources.connect_motion_targets(controller_manager.motion_targets());
+resources.connect_robot_state(controller_manager->robot_state());
+resources.connect_motion_targets(controller_manager->motion_targets());
+resources.connect_controller_switcher(controller_manager);
 auto home = robot_meta_task::make_home_task(resources, model.urdf_model());
 ```
 
@@ -167,17 +170,21 @@ auto home = robot_meta_task::make_home_task(resources, model.urdf_model());
 ```cpp
 const auto status = home->tick(period);
 // 同一线程可在此补充其他组的目标。
-const bool accepted = resources.publish();
+if(resources.has_motion_targets() && !resources.publish())
+{
+  throw std::runtime_error("Home target publication failed");
+}
 ```
 
-- `Home` 通过 `JointMotion` 按需读取反馈、暂存整组目标。下半身完成的同一轮由上半身节点填写全身目标。宿主每轮只发布一次，包含任务结束的那一轮。发布被拒绝时，宿主应检查通道和组配置，不能假设目标已送达。
+- `switch_controllers` 阶段只等待切换结果，不提交运动目标。切换失败时从 `home->error()` 读取原因。等待期间取消任务不会发送清零指令，也不会撤销已受理的切换。
+- `Home` 通过 `JointMotion` 按需读取反馈、暂存整组目标。下半身完成的同一轮由上半身节点填写全身目标。宿主每轮有目标时发布一次，包含任务结束的那一轮。发布被拒绝时，宿主应检查通道和组配置，不能假设目标已送达。
 - 首次执行时没有有效反馈或反馈已过期，任务直接失败，不产生运动目标。反馈时效按单调时钟计算，达到 100 ms 即过期。
 - 其他线程可调用 `cancel()` 或读取 `status()`。运行中取消、超时或反馈过期时，节点将参与组的目标替换为全零指令，其他组保持不变。宿主需要发布该帧并保留外部支撑。首次执行前取消不会生成指令。失败原因可从 `error()` 读取。
 - `kSucceeded` 表示已回位。终态后再次调用 `tick()` 不会刷新目标。无人接管时，底层控制器按 `command_timeout` 清零，默认超时为 0.1 s。`MujocoHardware` 收到清零的阻抗指令后保持当时实测的关节位置。
 
 第三个参数可指定其他姿态 YAML。若文件没有 `home.stages`，则沿用机型默认的阶段划分。分组和控制器配置按 `robot_config.yaml` 中的 `robot_body` 选择，需与传入的模型一致。
 
-第四个参数可指定安装目录 `xml/home/` 下的子树文件名或绝对路径。独立子树只需要本阶段的组，调用方负责其他部位的支撑。
+第四个参数可指定安装目录 `xml/home/` 下的子树文件名或绝对路径。内置独立子树只申请本阶段所需的透传实例。自定义 XML 应像 `home.xml` 一样在第一个运动节点前依次放置 `PrepareHome` 和 `SwitchControllers`。
 
 ```cpp
 auto lower = robot_meta_task::make_home_task(resources, model.urdf_model(), {}, "lower_body_home.xml");

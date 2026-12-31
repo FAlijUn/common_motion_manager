@@ -34,7 +34,8 @@ std::size_t joint_count(const robot_meta_task::HomePose& pose)
   return count;
 }
 
-class Channels final : public robot_common::RobotStateReader, public robot_common::MotionTargetPublisher
+class Channels final : public robot_common::RobotStateReader, public robot_common::MotionTargetPublisher,
+                       public robot_common::ControllerSwitcher
 {
 public:
   Channels(const std::vector<std::string>& joints, const robot_meta_task::HomePose& pose)
@@ -70,6 +71,20 @@ public:
     return true;
   }
 
+  robot_common::ControllerSwitchResult switch_controllers(const robot_common::ControllerSwitchRequest& request) override
+  {
+    switches.push_back(request);
+    return result;
+  }
+
+  std::optional<robot_common::ControllerSwitchResult> switch_result(std::uint64_t id) const override
+  {
+    EXPECT_EQ(id, result.request_id);
+    return result;
+  }
+
+  std::vector<robot_common::ControllerSwitchRequest> switches;
+  robot_common::ControllerSwitchResult result{ 1, robot_common::ControllerSwitchStatus::kSucceeded, {} };
   std::vector<robot_common::MotionTarget> groups;
   std::map<std::string, robot_common::MotionTarget> published;
   robot_common::RobotState state;
@@ -98,6 +113,7 @@ public:
   {
     resources.connect_robot_state(channels);
     resources.connect_motion_targets(channels);
+    resources.connect_controller_switcher(channels);
   }
 
   void feedback()
@@ -142,6 +158,10 @@ TEST_F(Home, FactoryCreatesIndependentTreesAndFiltersOnlyTheRequestedRun)
   EXPECT_FALSE(rig.resources.publish());
   rig.feedback();
   ASSERT_EQ(arms->tick(period), robot_meta_task::TaskStatus::kRunning);
+  ASSERT_EQ(rig.channels->switches.size(), 1u);
+  EXPECT_EQ(rig.channels->switches.front().activate, std::vector<std::string>{ "upper_body_passthrough_controller" });
+  EXPECT_TRUE(rig.channels->switches.front().auto_deactivate);
+  EXPECT_TRUE(rig.channels->switches.front().deactivate.empty());
   ASSERT_TRUE(rig.resources.publish());
   ASSERT_EQ(rig.channels->published.size(), 2u);
   EXPECT_TRUE(rig.channels->published.contains("left_arm_controller"));
@@ -156,9 +176,69 @@ TEST_F(Home, FactoryCreatesIndependentTreesAndFiltersOnlyTheRequestedRun)
   ASSERT_EQ(full->status(), robot_meta_task::TaskStatus::kReady);
   rig.feedback();
   ASSERT_EQ(full->tick(period), robot_meta_task::TaskStatus::kRunning);
+  ASSERT_EQ(rig.channels->switches.size(), 2u);
+  EXPECT_EQ(rig.channels->switches.back().activate,
+            (std::vector<std::string>{ "hands_passthrough_controller", "lower_body_passthrough_controller",
+                                       "upper_body_passthrough_controller" }));
   ASSERT_TRUE(rig.resources.publish());
   EXPECT_EQ(rig.channels->published.size(), rig.pose.groups.size());
   EXPECT_EQ(arms->status(), robot_meta_task::TaskStatus::kSucceeded);
+}
+
+TEST_F(Home, WaitsForOneHandoffBeforeCapturingPositionsAndSendingTargets)
+{
+  Rig rig("none");
+  auto home = robot_meta_task::make_home_task(rig.resources, rig.model->urdf_model());
+  rig.feedback();
+  rig.channels->result.status = robot_common::ControllerSwitchStatus::kPending;
+  ASSERT_EQ(home->tick(period), robot_meta_task::TaskStatus::kRunning);
+  EXPECT_EQ(home->current_stage(), "switch_controllers");
+  EXPECT_FALSE(rig.resources.has_motion_targets());
+  rig.channels->result.status = robot_common::ControllerSwitchStatus::kRunning;
+  EXPECT_EQ(home->tick(period), robot_meta_task::TaskStatus::kRunning);
+  EXPECT_FALSE(rig.resources.has_motion_targets());
+  const auto& arm = rig.pose.groups.at("left_arm");
+  rig.channels->state.joints.position[rig.resources.joint_index(arm.joints.front().joint)] = -0.42;
+  rig.feedback();
+  rig.channels->result.status = robot_common::ControllerSwitchStatus::kSucceeded;
+  ASSERT_EQ(home->tick(period), robot_meta_task::TaskStatus::kRunning);
+  EXPECT_EQ(home->current_stage(), "lower_body");
+  ASSERT_TRUE(rig.resources.publish());
+  EXPECT_DOUBLE_EQ(rig.channels->published.at(arm.controller).joints.front().position, -0.42);
+  ASSERT_EQ(rig.channels->switches.size(), 1u);
+  EXPECT_EQ(rig.channels->switches.front().activate,
+            (std::vector<std::string>{ "lower_body_passthrough_controller", "upper_body_passthrough_controller" }));
+}
+
+TEST_F(Home, FailedOrCanceledHandoffSendsNoJointCommandsAndDoesNotSwitchBack)
+{
+  Rig rig("none");
+  for(const bool cancel : { false, true })
+  {
+    auto home = robot_meta_task::make_home_task(rig.resources, rig.model->urdf_model());
+    rig.feedback();
+    rig.channels->result.status = robot_common::ControllerSwitchStatus::kPending;
+    ASSERT_EQ(home->tick(period), robot_meta_task::TaskStatus::kRunning);
+    if(cancel)
+    {
+      home->cancel();
+      EXPECT_EQ(home->tick(period), robot_meta_task::TaskStatus::kCanceled);
+    }
+    else
+    {
+      rig.channels->result = { 1, robot_common::ControllerSwitchStatus::kFailed, "handoff failed" };
+      EXPECT_EQ(home->tick(period), robot_meta_task::TaskStatus::kFailed);
+      EXPECT_EQ(home->error(), "handoff failed");
+    }
+    EXPECT_FALSE(rig.resources.has_motion_targets());
+  }
+  EXPECT_EQ(rig.channels->switches.size(), 2u);
+  rig.resources.connect_controller_switcher(nullptr);
+  auto home = robot_meta_task::make_home_task(rig.resources, rig.model->urdf_model());
+  rig.feedback();
+  EXPECT_EQ(home->tick(period), robot_meta_task::TaskStatus::kFailed);
+  EXPECT_NE(home->error().find("not connected"), std::string::npos);
+  EXPECT_FALSE(rig.resources.has_motion_targets());
 }
 
 TEST_F(Home, FactoryRejectsInvalidOrUnavailableGroupsWithoutSendingCommands)
@@ -283,6 +363,17 @@ TEST_F(Home, StandaloneSubtreesOnlyRequireAndCommandTheirOwnGroups)
     auto home = robot_meta_task::make_home_task(rig.resources, rig.model->urdf_model(), {}, stage + "_home.xml");
     rig.feedback();
     ASSERT_EQ(home->tick(period), robot_meta_task::TaskStatus::kRunning);
+    ASSERT_EQ(rig.channels->switches.size(), 1u);
+    const auto& requested = rig.channels->switches.front().activate;
+    if(stage == "lower_body")
+    {
+      EXPECT_EQ(requested, std::vector<std::string>{ "lower_body_passthrough_controller" });
+    }
+    else
+    {
+      EXPECT_EQ(requested, (std::vector<std::string>{ "hands_passthrough_controller",
+                                                     "upper_body_passthrough_controller" }));
+    }
     ASSERT_TRUE(rig.resources.publish());
     EXPECT_EQ(rig.channels->published.size(), names.size());
     for(const auto& name : names)
@@ -301,6 +392,7 @@ TEST_F(Home, RequiresConnectedChannelsAndFreshInitialState)
   {
     auto home = robot_meta_task::make_home_task(rig.resources, rig.model->urdf_model(), {}, tree);
     EXPECT_EQ(home->tick(period), robot_meta_task::TaskStatus::kFailed);
+    EXPECT_TRUE(rig.channels->switches.empty());
     EXPECT_FALSE(rig.resources.publish());
   }
 }

@@ -20,6 +20,8 @@ struct HomePose
 {
   robot_common::ControlMode control_mode{robot_common::ControlMode::kRuckig};
   std::map<std::string, JointGroupTarget> groups;
+  // Joint controller instance -> pass-through instance from the same robot_groups.yaml.
+  std::map<std::string, std::string> passthrough_by_controller;
   std::map<std::string, HomeStage> stages;
   double position_tolerance{};
   double velocity_tolerance{};
