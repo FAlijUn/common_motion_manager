@@ -83,6 +83,8 @@ private:
     std::vector<ControllerInfo*> activate;
     std::vector<ControllerInfo*> deactivate;
     std::vector<ControllerInfo*> next_active_controllers;
+    // Read once for both dependency ordering and the resource conflict check.
+    std::map<const ControllerInfo*, controller_interface::InterfaceConfiguration> command_configs;
   };
 
   enum class HardwareOperation
@@ -106,10 +108,11 @@ private:
   bool activate_controller(ControllerInfo& info);
   bool activate_assigned_controller(ControllerInfo& info, bool keep_loans_on_failure);
   bool deactivate_controller(ControllerInfo& info);
-  // Supply providers before consumers. Deactivation traverses the same list in reverse.
+  // Resolve provider/consumer order before running any lifecycle callbacks.
   bool activate_controllers(const std::vector<std::string>& names);
   bool deactivate_controllers(const std::vector<std::string>& names);
   bool validate_switch_request(const ControllerSwitchRequest& request, std::string& error) const;
+  bool build_switch_order(const ControllerSwitchRequest& request, ControllerSwitchPlan& plan, std::string& error);
   bool prepare_switch_plan(const ControllerSwitchRequest& request, ControllerSwitchPlan& plan, std::string& error);
   bool validate_switch_interfaces(const ControllerSwitchPlan& plan, std::string& error) const;
   bool set_controllers_active(const std::vector<std::string>& names, bool active);

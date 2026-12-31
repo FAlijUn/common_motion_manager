@@ -16,6 +16,7 @@ find_package(Threads REQUIRED)
 
 add_library(${PROJECT_NAME} SHARED
   src/robot_controller_manager.cpp
+  src/controller_dependencies.cpp
   src/motion_target_buffer.cpp
   src/robot_state_buffer.cpp)
 target_compile_features(${PROJECT_NAME} PUBLIC cxx_std_20)

@@ -491,41 +491,35 @@ bool RobotControllerManager::set_controllers_active(const std::vector<std::strin
     std::vector<std::string> states;
   };
 
-  // Validate the entire request before invoking any lifecycle callback.
-  std::set<std::string> seen;
-  std::vector<Change> changes;
-  changes.reserve(names.size());
-  for(const auto& name : names)
+  if(names.empty())
   {
-    const auto it = controllers_.find(name);
-    if(it == controllers_.end())
-    {
-      RCLCPP_ERROR(logger_, "Unknown controller '%s' in lifecycle request", name.c_str());
-      return false;
-    }
-    if(!seen.insert(name).second)
-    {
-      RCLCPP_ERROR(logger_, "Duplicate controller '%s' in lifecycle request", name.c_str());
-      return false;
-    }
-    auto& info = it->second;
-    const auto& state = info.controller->get_state();
-    if(state.id() != lifecycle_msgs::msg::State::PRIMARY_STATE_ACTIVE &&
-       state.id() != lifecycle_msgs::msg::State::PRIMARY_STATE_INACTIVE)
-    {
-      RCLCPP_ERROR(logger_, "Cannot switch controller '%s' from state '%s'", name.c_str(), state.label().c_str());
-      return false;
-    }
-    const bool is_active = state.id() == lifecycle_msgs::msg::State::PRIMARY_STATE_ACTIVE;
-    if(is_active != active)
-    {
-      // ALL can resolve to different interfaces as other controllers expose their references.
-      changes.push_back({ &info, info.command_interfaces, info.state_interfaces });
-    }
+    return true;
   }
-  if(!active)
+  ControllerSwitchRequest request;
+  if(active)
   {
-    std::reverse(changes.begin(), changes.end());
+    request.activate = names;
+  }
+  else
+  {
+    // Preserve the existing reverse order for independent controllers in a stop batch.
+    request.deactivate.assign(names.rbegin(), names.rend());
+  }
+  ControllerSwitchPlan plan;
+  std::string error;
+  if(!build_switch_order(request, plan, error))
+  {
+    RCLCPP_ERROR(logger_, "%s", error.c_str());
+    return false;
+  }
+
+  const auto& ordered = active ? plan.activate : plan.deactivate;
+  std::vector<Change> changes;
+  changes.reserve(ordered.size());
+  for(auto* info : ordered)
+  {
+    // ALL can resolve to different interfaces as other controllers expose their references.
+    changes.push_back({ info, info->command_interfaces, info->state_interfaces });
   }
 
   const auto rollback = [this, active](Change& change) {
@@ -923,32 +917,7 @@ bool RobotControllerManager::validate_switch_request(const ControllerSwitchReque
 bool RobotControllerManager::prepare_switch_plan(const ControllerSwitchRequest& request, ControllerSwitchPlan& plan,
                                                  std::string& error)
 {
-  plan = {};
-  if(!validate_switch_request(request, error))
-  {
-    return false;
-  }
-
-  // Keep the relative activation order of controllers that stay active.
-  plan.next_active_controllers = active_controllers_;
-  for(const auto& name : request.deactivate)
-  {
-    auto* info = &controllers_.at(name);
-    if(std::erase(plan.next_active_controllers, info) != 0)
-    {
-      plan.deactivate.push_back(info);
-    }
-  }
-  for(const auto& name : request.activate)
-  {
-    auto* info = &controllers_.at(name);
-    if(info->controller->get_state().id() == lifecycle_msgs::msg::State::PRIMARY_STATE_INACTIVE)
-    {
-      plan.activate.push_back(info);
-      plan.next_active_controllers.push_back(info);
-    }
-  }
-  if(!validate_switch_interfaces(plan, error))
+  if(!build_switch_order(request, plan, error) || !validate_switch_interfaces(plan, error))
   {
     plan = {};
     return false;
@@ -1012,7 +981,7 @@ bool RobotControllerManager::validate_switch_interfaces(const ControllerSwitchPl
     {
       try
       {
-        commands = interface_names(info->controller->command_interface_configuration(), [&] { return available; });
+        commands = interface_names(plan.command_configs.at(info), [&] { return available; });
         states = interface_names(info->controller->state_interface_configuration(), [&] { return available_states; });
       }
       catch(const std::exception& exception)

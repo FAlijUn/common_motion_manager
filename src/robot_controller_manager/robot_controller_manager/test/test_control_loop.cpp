@@ -1279,6 +1279,123 @@ TEST_F(ControlLoopTest, SwitchPlanExpandsAllAfterWithdrawingOldReferencesAndOpen
   check_claims(false);
 }
 
+TEST_F(ControlLoopTest, SwitchPlanOrdersShuffledChainAndStopsConsumersFirst)
+{
+  add_hardware("drive");
+  add_probe("motor");
+  add_probe("arm").commands = { controller_interface::interface_configuration_type::INDIVIDUAL, { "motor/target" } };
+  add_probe("planner").commands = { controller_interface::interface_configuration_type::INDIVIDUAL, { "arm/target" } };
+  ASSERT_NO_FATAL_FAILURE(prepare_interfaces());
+  ASSERT_TRUE(register_references());
+  const std::vector<std::string> shuffled{ "planner", "motor", "arm" };
+  const std::vector<std::string> chain{ "motor", "arm", "planner" };
+  std::string error;
+  ASSERT_TRUE(prepare_switch({ shuffled, {} }, error)) << error;
+  EXPECT_EQ(controller_names(switch_plan.activate), chain);
+  EXPECT_EQ(controller_names(switch_plan.next_active_controllers), chain);
+  EXPECT_TRUE(active_controllers().empty());
+  check_claims(false);
+
+  ASSERT_TRUE(activate_batch(shuffled));
+  EXPECT_EQ(active_controllers(), chain);
+  ASSERT_TRUE(prepare_switch({ {}, { "motor", "planner", "arm" } }, error)) << error;
+  EXPECT_EQ(controller_names(switch_plan.deactivate), (std::vector<std::string>{ "planner", "arm", "motor" }));
+  EXPECT_TRUE(switch_plan.next_active_controllers.empty());
+  EXPECT_FALSE(prepare_switch({ {}, { "motor", "arm" } }, error));
+  EXPECT_NE(error.find("planner"), std::string::npos);
+  EXPECT_NE(error.find("arm/target"), std::string::npos);
+  EXPECT_TRUE(switch_plan.deactivate.empty());
+  EXPECT_FALSE(deactivate_batch({ "arm" }));
+  EXPECT_EQ(active_controllers(), chain);
+  ASSERT_TRUE(deactivate_batch(shuffled));
+  EXPECT_TRUE(active_controllers().empty());
+  check_claims(false);
+}
+
+TEST_F(ControlLoopTest, SwitchPlanOrdersMultipleProvidersAndKeepsReadyNodesStable)
+{
+  add_hardware("drive");
+  for(const auto* name : { "left", "right", "other" })
+  {
+    add_probe(name).commands = { controller_interface::interface_configuration_type::NONE };
+  }
+  add_probe("both").commands = { controller_interface::interface_configuration_type::INDIVIDUAL,
+                                 { "left/target", "right/target" } };
+  ASSERT_NO_FATAL_FAILURE(prepare_interfaces());
+  ASSERT_TRUE(register_references());
+
+  std::string error;
+  EXPECT_FALSE(prepare_switch({ { "both", "right" }, {} }, error));
+  EXPECT_NE(error.find("left/target"), std::string::npos);
+  EXPECT_NE(error.find("both"), std::string::npos);
+  ASSERT_TRUE(prepare_switch({ { "both", "right", "left", "other" }, {} }, error)) << error;
+  EXPECT_EQ(controller_names(switch_plan.activate), (std::vector<std::string>{ "right", "left", "both", "other" }));
+
+  ASSERT_TRUE(activate("right"));
+  ASSERT_TRUE(prepare_switch({ { "both", "left" }, {} }, error)) << error;
+  EXPECT_EQ(controller_names(switch_plan.activate), (std::vector<std::string>{ "left", "both" }));
+  EXPECT_EQ(controller_names(switch_plan.next_active_controllers),
+            (std::vector<std::string>{ "right", "left", "both" }));
+  EXPECT_EQ(active_controllers(), std::vector<std::string>{ "right" });
+}
+
+TEST_F(ControlLoopTest, SwitchPlanRejectsSelfAndIndirectCyclesBeforeLifecycleCallbacks)
+{
+  add_hardware("drive");
+  add_probe("a").commands = { controller_interface::interface_configuration_type::INDIVIDUAL, { "b/target" } };
+  add_probe("b").commands = { controller_interface::interface_configuration_type::INDIVIDUAL, { "c/target" } };
+  add_probe("c").commands = { controller_interface::interface_configuration_type::INDIVIDUAL, { "a/target" } };
+  add_probe("self").commands = { controller_interface::interface_configuration_type::INDIVIDUAL, { "self/target" } };
+  auto& independent = add_probe("independent");
+  independent.commands = { controller_interface::interface_configuration_type::NONE };
+  ASSERT_NO_FATAL_FAILURE(prepare_interfaces());
+  ASSERT_TRUE(register_references());
+  int calls = 0;
+  independent.get_node()->register_on_activate([&](const auto&) {
+    ++calls;
+    return controller_interface::CallbackReturn::SUCCESS;
+  });
+
+  std::string error;
+  EXPECT_FALSE(prepare_switch({ { "self" }, {} }, error));
+  EXPECT_NE(error.find("self -> self"), std::string::npos);
+  const std::vector<std::string> cyclic{ "independent", "a", "b", "c" };
+  EXPECT_FALSE(prepare_switch({ cyclic, {} }, error));
+  EXPECT_NE(error.find("cycle"), std::string::npos);
+  EXPECT_NE(error.find("a ->"), std::string::npos);
+  EXPECT_NE(error.find("b ->"), std::string::npos);
+  EXPECT_NE(error.find("c ->"), std::string::npos);
+  EXPECT_EQ(error.find("independent"), std::string::npos);
+  EXPECT_TRUE(switch_plan.next_active_controllers.empty());
+  EXPECT_TRUE(switch_plan.command_configs.empty());
+  EXPECT_FALSE(activate_batch(cyclic));
+  EXPECT_EQ(calls, 0);
+  EXPECT_TRUE(active_controllers().empty());
+  check_claims(false);
+  // Unselected cycles must not prevent independent controllers from running.
+  EXPECT_TRUE(prepare_switch({ { "independent" }, {} }, error)) << error;
+}
+
+TEST_F(ControlLoopTest, SwitchDependenciesUseExactRegisteredKeysAndActualLoans)
+{
+  add_hardware("drive");
+  auto& motor = add_probe("drive");
+  motor.commands = { controller_interface::interface_configuration_type::INDIVIDUAL, { "drive/position" } };
+  auto& consumer = add_probe("consumer");
+  consumer.commands = { controller_interface::interface_configuration_type::INDIVIDUAL, { "drive/target" } };
+  ASSERT_NO_FATAL_FAILURE(prepare_interfaces());
+  ASSERT_TRUE(register_references());
+  std::string error;
+  ASSERT_TRUE(prepare_switch({ { "consumer", "drive" }, {} }, error)) << error;
+  EXPECT_EQ(controller_names(switch_plan.activate), (std::vector<std::string>{ "drive", "consumer" }));
+  ASSERT_TRUE(activate_batch({ "drive", "consumer" }));
+  consumer.commands = { controller_interface::interface_configuration_type::NONE };
+  EXPECT_FALSE(prepare_switch({ {}, { "drive" } }, error));
+  EXPECT_NE(error.find("drive/target"), std::string::npos);
+  ASSERT_TRUE(prepare_switch({ {}, { "drive", "consumer" } }, error)) << error;
+  EXPECT_EQ(controller_names(switch_plan.deactivate), (std::vector<std::string>{ "consumer", "drive" }));
+}
+
 TEST_F(ControlLoopTest, StartupSelectionLeavesDisabledControllersConfiguredWithoutLoans)
 {
   add_hardware("drive");
@@ -2100,7 +2217,7 @@ TEST_F(ControlLoopTest, UpdatesActiveChainBeforeWritingEachFrameWithTheSameTimeA
   motor.commands = { controller_interface::interface_configuration_type::INDIVIDUAL, { "drive/position" } };
   arm.commands = { controller_interface::interface_configuration_type::INDIVIDUAL, { "motor/target" } };
   planner.commands = { controller_interface::interface_configuration_type::INDIVIDUAL, { "arm/target" } };
-  select_on_start({ "motor", "arm", "planner" });
+  select_on_start({ "planner", "arm", "motor" });  // Startup must resolve the chain before the first update.
 
   std::vector<Sample> updates;
   int standby_calls = 0;
