@@ -228,7 +228,10 @@ TEST_F(Home, NominalPoseHasNoSelfCollision)
 TEST_F(Home, StagesOneFrameAcrossTheSequenceTransitionAndStopsAfterSuccess)
 {
   Rig rig("unitree_g1");
-  auto home = robot_meta_task::make_home_task(rig.resources, rig.model->urdf_model());
+  auto yaml = YAML::LoadFile(robot_meta_task::home_pose_path("unitree_g1").string());
+  yaml["home"]["control_mode"] = "ruckig";
+  std::ofstream(path) << yaml;
+  auto home = robot_meta_task::make_home_task(rig.resources, rig.model->urdf_model(), path);
   const auto& arm = rig.pose.groups.at("left_arm");
   const auto& leg = rig.pose.groups.at("left_leg");
   auto& shoulder = rig.channels->state.joints[rig.resources.joint_index(arm.joints.front().joint)];
@@ -419,6 +422,7 @@ TEST_F(Home, AllowsIndependentMinimumDurationsAndLegacyStageLists)
 {
   Rig rig("none");
   auto yaml = YAML::LoadFile(robot_meta_task::home_pose_path("unitree_g1").string());
+  yaml["home"]["control_mode"] = "ruckig";
   auto stages = yaml["home"]["stages"];
   stages["lower_body"] = YAML::Load("[left_leg, right_leg, waist]");
   stages["upper_body"]["minimum_duration"] = 4.5;

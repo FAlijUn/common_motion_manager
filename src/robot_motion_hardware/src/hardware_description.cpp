@@ -32,6 +32,12 @@ std::string generate_hardware_description(const robot_model_interface::RobotMode
   system->SetAttribute("type", "system");
   auto* hardware = system->InsertNewChildElement("hardware");
   hardware->InsertNewChildElement("plugin")->SetText(config.plugin.c_str());
+  if(config.power_on_delay != 0.0)
+  {
+    auto* delay = hardware->InsertNewChildElement("param");
+    delay->SetAttribute("name", "power_on_delay");
+    delay->SetText(config.power_on_delay);
+  }
   if(!description.source_path.empty())
   {
     auto* source = hardware->InsertNewChildElement("param");

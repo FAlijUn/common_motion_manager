@@ -39,6 +39,7 @@ public:
   std::vector<hardware_interface::CommandInterface> export_command_interfaces() override;
 
   hardware_interface::CallbackReturn on_configure(const rclcpp_lifecycle::State& previous_state) override;
+  hardware_interface::CallbackReturn on_cleanup(const rclcpp_lifecycle::State& previous_state) override;
   hardware_interface::CallbackReturn on_activate(const rclcpp_lifecycle::State& previous_state) override;
   hardware_interface::CallbackReturn on_deactivate(const rclcpp_lifecycle::State& previous_state) override;
   hardware_interface::CallbackReturn on_shutdown(const rclcpp_lifecycle::State& previous_state) override;
@@ -49,13 +50,14 @@ public:
   hardware_interface::return_type read(const rclcpp::Time& time, const rclcpp::Duration& period) override;
   hardware_interface::return_type write(const rclcpp::Time& time, const rclcpp::Duration& period) override;
 
-  // Inactive host only. The publisher owns the read slot from activation until stop().
+  // The publisher owns the read slot whenever the simulation thread is running.
   // Consume the frame before the next acquisition or activation.
   const robot_mujoco_interfaces::msg::MujocoState* try_acquire_mujoco_state() noexcept;
 
 private:
   enum class HardwareMode
   {
+    kPassive,
     kHold,
     kControl
   };
@@ -69,12 +71,14 @@ private:
     double upper;
 
     // Owned by the simulation thread while active.
-    HardwareMode mode{HardwareMode::kHold};
+    HardwareMode mode{HardwareMode::kPassive};
     double hold_position{};
     bool impedance_control{};
   };
 
   Joint map_joint(const hardware_interface::ComponentInfo& joint, const urdf::Model& urdf) const;
+  hardware_interface::CallbackReturn start_simulation();
+  void enter_hold();
   void run(std::stop_token stop_token);
   bool step();
   void update_hold(const HardwareCommand& frame);
@@ -101,6 +105,8 @@ private:
   std::optional<robot_common::TripleBuffer<robot_mujoco_interfaces::msg::MujocoState>> mujoco_state_buffer_;
   std::unique_ptr<MujocoStatePublisher> state_publisher_;
   std::uint64_t state_sequence_{};
+  double power_on_delay_{};
+  std::atomic<bool> activation_pending_{ false };
   std::atomic<bool> failed_{ false };
   std::jthread simulation_thread_;
 };

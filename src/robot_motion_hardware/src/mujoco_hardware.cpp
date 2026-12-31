@@ -19,7 +19,7 @@ namespace robot_motion_hardware
 {
 namespace
 {
-double bound(const std::string& text, double fallback)
+double parse_number(const std::string& text, double fallback)
 {
   if(text.empty())
   {
@@ -30,7 +30,7 @@ double bound(const std::string& text, double fallback)
   const auto result = std::from_chars(text.data(), end, value);
   if(result.ec != std::errc{} || result.ptr != end || !std::isfinite(value))
   {
-    throw_config_error("Invalid effort bound: " + text);
+    throw_config_error("Invalid MuJoCo numeric parameter: " + text);
   }
   return value;
 }
@@ -84,8 +84,8 @@ MujocoHardware::Joint MujocoHardware::map_joint(const hardware_interface::Compon
   const double limit = source->limits->effort;
   const auto& command = *std::find_if(joint.command_interfaces.begin(), joint.command_interfaces.end(),
                                       [](const auto& item) { return item.name == hardware_interface::HW_IF_EFFORT; });
-  const double lower = std::max(-limit, bound(command.min, -limit));
-  const double upper = std::min(limit, bound(command.max, limit));
+  const double lower = std::max(-limit, parse_number(command.min, -limit));
+  const double upper = std::min(limit, parse_number(command.max, limit));
   if(lower > 0 || upper < 0)
   {
     throw_config_error("Effort range must allow zero: " + joint.name);
@@ -115,6 +115,14 @@ hardware_interface::CallbackReturn MujocoHardware::on_init(const hardware_interf
     if(const auto path = info.hardware_parameters.find("source_path"); path != info.hardware_parameters.end())
     {
       description.source_path = path->second;
+    }
+    if(const auto delay = info.hardware_parameters.find("power_on_delay"); delay != info.hardware_parameters.end())
+    {
+      power_on_delay_ = parse_number(delay->second, 0.0);
+      if(power_on_delay_ < 0.0)
+      {
+        throw_config_error("MuJoCo power_on_delay must be nonnegative");
+      }
     }
     scene_ = std::make_unique<robot_mujoco_model::MujocoModel>(description);
     joints_.reserve(info.joints.size());
@@ -201,7 +209,21 @@ hardware_interface::CallbackReturn MujocoHardware::on_configure(const rclcpp_lif
     return hardware_interface::CallbackReturn::ERROR;
   }
   receive_state();
+  if(power_on_delay_ > 0.0)
+  {
+    for(auto& joint : joints_)
+    {
+      joint.mode = HardwareMode::kPassive;
+    }
+    RCLCPP_INFO(logger_, "MuJoCo passive: zero drive torque for %.3f s before power-on", power_on_delay_);
+    return start_simulation();
+  }
   return hardware_interface::CallbackReturn::SUCCESS;
+}
+
+hardware_interface::CallbackReturn MujocoHardware::on_cleanup(const rclcpp_lifecycle::State&)
+{
+  return stop();
 }
 
 hardware_interface::CallbackReturn MujocoHardware::on_activate(const rclcpp_lifecycle::State&)
@@ -211,21 +233,53 @@ hardware_interface::CallbackReturn MujocoHardware::on_activate(const rclcpp_life
     RCLCPP_ERROR(logger_, "Activation requires a healthy MuJoCo simulation and an active ROS context");
     return hardware_interface::CallbackReturn::ERROR;
   }
-  // Capture once before the first physics step, including on reactivation.
+  clear_commands();
+  publish_command();
+  if(simulation_thread_.joinable())
+  {
+    // Only the physics thread touches mjData. Wait on the lifecycle thread, before controllers start.
+    activation_pending_ = true;
+    while(activation_pending_ && !failed_ && rclcpp::ok())
+    {
+      std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    }
+    if(failed_ || !rclcpp::ok())
+    {
+      RCLCPP_ERROR(logger_, "MuJoCo stopped before power-on");
+      stop();
+      return hardware_interface::CallbackReturn::ERROR;
+    }
+    receive_state();
+  }
+  else
+  {
+    // Zero delay or reactivation after a stop. No other thread owns the scene.
+    enter_hold();
+    if(start_simulation() != hardware_interface::CallbackReturn::SUCCESS)
+    {
+      return hardware_interface::CallbackReturn::ERROR;
+    }
+  }
+  RCLCPP_INFO(logger_, "MuJoCo powered on: holding %zu joints until controller takeover", joints_.size());
+  return hardware_interface::CallbackReturn::SUCCESS;
+}
+
+void MujocoHardware::enter_hold()
+{
   for(auto& joint : joints_)
   {
     joint.mode = HardwareMode::kHold;
     joint.hold_position = scene_->data().qpos[joint.qpos];
     joint.impedance_control = false;
   }
-  // Replace any unread command left over from the previous activation.
-  clear_commands();
-  publish_command();
+}
+
+hardware_interface::CallbackReturn MujocoHardware::start_simulation()
+{
   try
   {
     simulation_thread_ = std::jthread([this](std::stop_token token) { run(token); });
     state_publisher_->start();
-    RCLCPP_INFO(logger_, "MuJoCo active: holding %zu joints until controller takeover", joints_.size());
     return hardware_interface::CallbackReturn::SUCCESS;
   }
   catch(const std::exception& error)
@@ -343,10 +397,19 @@ void MujocoHardware::run(std::stop_token stop_token)
     rclcpp::WallRate rate(1.0 / scene_->model().opt.timestep);
     while(!stop_token.stop_requested())
     {
+      const bool activating = activation_pending_ && scene_->data().time >= power_on_delay_;
+      if(activating)
+      {
+        enter_hold();
+      }
       if(!rclcpp::ok() || !step() || !publish_state())
       {
         failed_ = true;
         return;
+      }
+      if(activating)
+      {
+        activation_pending_ = false;
       }
       rate.sleep();
     }
@@ -369,6 +432,10 @@ void MujocoHardware::update_hold(const HardwareCommand& frame)
   {
     auto& joint = joints_[i];
     const auto& command = frame.joints[i];
+    if(joint.mode == HardwareMode::kPassive)
+    {
+      continue;
+    }
     const bool impedance = command.kp > 0.0 || command.kd > 0.0;
     if(impedance || command.effort != 0.0)
     {
@@ -411,6 +478,11 @@ bool MujocoHardware::step()
   {
     const auto& joint = joints_[i];
     const auto& command = frame.joints[i];
+    if(joint.mode == HardwareMode::kPassive)
+    {
+      data.qfrc_applied[joint.dof] = 0.0;
+      continue;
+    }
     const double torque = joint.mode == HardwareMode::kHold ?
                               hold_torque_[joint.dof] + data.qfrc_bias[joint.dof] :
                               command.effort + command.kp * (command.position - data.qpos[joint.qpos]) +
@@ -488,6 +560,7 @@ hardware_interface::CallbackReturn MujocoHardware::stop()
     simulation_thread_.join();
     receive_state();
   }
+  activation_pending_ = false;
   clear_commands();
   for(auto& joint : state_.joints)
   {

@@ -2,7 +2,7 @@
 
 `robot_motion_hardware/MujocoHardware` 是 ros2_control 的 `hardware_interface::SystemInterface` 插件。
 每个实例在宿主进程内持有一套 MuJoCo 模型和仿真数据。插件由 `ResourceManager` 动态加载，
-激活时启动独立的物理仿真线程，无需图形窗口。
+独立的物理仿真线程无需图形窗口。
 
 ## 编译
 
@@ -17,7 +17,7 @@ source install/setup.bash
 
 插件声明位于 `robot_mujoco_hardware/mujoco_hardware.hpp`，由控制循环宿主加载。
 插件直接使用 [`robot_mujoco_model`](../robot_motion_core/robot_mujoco_model)。
-硬件和 Studio 预览各自持有独立的仿真实例，构建硬件无需构建预览包或任务管理器。
+实时 Viewer 仅显示硬件发布的状态，构建硬件无需构建预览包或任务管理器。
 
 ## 通用硬件数据帧
 
@@ -52,12 +52,12 @@ robot_common::TripleBuffer commands{ robot_motion_hardware::HardwareCommand(coun
 写入独立的三缓冲。消息与同一次采集的 `HardwareState` 共用 `sequence`。`time` 是仿真秒数，
 `qpos`、`qvel` 按 MuJoCo 顺序保存完整状态坐标和速度，包括浮动基座。三个槽位在初始化时按 `nq`、`nv` 分配。
 
-硬件激活后，`MujocoStatePublisher` 独占该三缓冲的读取端，使用独立线程以 60 Hz 检查
+仿真线程启动后，`MujocoStatePublisher` 独占该三缓冲的读取端，使用独立线程以 60 Hz 检查
 `/mujoco/state` 的订阅数。只有存在匹配的订阅者且有新帧时才发布最新状态，QoS 为 BestEffort、深度 1。
 每次检查后都按周期休眠。无人订阅时，仿真线程仍持续更新快照，发布线程跳过取帧和发送。
 
-停用硬件时，发布线程随仿真线程一起停止。宿主只可在未激活时调用 `try_acquire_mujoco_state()`，
-并在下次取帧或激活前用完返回的指针。硬件已激活或没有新帧时返回 `nullptr`。
+停用硬件时，发布线程随仿真线程一起停止。宿主只可在仿真线程停止时调用 `try_acquire_mujoco_state()`，
+并在下次取帧或激活前用完返回的指针。仿真运行中或没有新帧时返回 `nullptr`。
 
 ```bash
 ros2 topic echo /mujoco/state --qos-reliability best_effort --once
@@ -108,7 +108,9 @@ hardware_interface::ResourceManager hardware(xml, true, true);
 
 ### 激活与接管
 
-`MujocoHardware` 在每次激活时记录各驱动关节的实际位置，默认进入 `kHold`。模式由仿真线程按关节管理，不需要额外的模式请求接口。
+在 `robot_config.yaml` 中用 `hardware.power_on_delay` 设置上电前的被动仿真秒数。G1 示例设为 2 秒，省略或设为 0 时立即上电。
+
+- `kPassive` 从配置完成后开始。驱动关节输出零力矩，仿真和状态发布正常运行。激活请求会等待仿真时间达到配置值，再由仿真线程采集当前关节位置并进入 `kHold`。
 
 - `kHold` 会持续施加保持力矩。空指令不会覆盖已记录的位置。仿真时间、重力和接触照常运行，浮动根不受控，站立仍需外部支撑或平衡控制器。
 - 关节收到正的 `kp`、`kd` 或非零前馈力矩就进入 `kControl`。未接管的关节继续保持。
@@ -123,7 +125,7 @@ hardware_interface::ResourceManager hardware(xml, true, true);
 torque = effort + kp * (position - q) + kd * (velocity - dq);
 ```
 
-两种模式的力矩都受 URDF 的 effort 限制和可选的 `effort` 命令接口 min/max 约束。
+保持和控制模式的力矩都受 URDF 的 effort 限制和可选的 `effort` 命令接口 min/max 约束。
 纯力矩控制时保持 `kp = kd = 0`。现有调用方使用生成的描述即可继续单独写入 `effort`。
 手写的 `<ros2_control>` 需为每个关节声明全部五个命令接口。
 [JointCommandController](../robot_controller_manager/robot_controllers/README.md) 统一处理上游指令、超时和渐入。
@@ -145,7 +147,7 @@ torque = effort + kp * (position - q) + kd * (velocity - dq);
 停止某个关节的任一命令接口时，`perform_command_mode_switch()` 立即清空该关节的五个命令并发布更新，
 保留其他关节已提交的指令。力矩变化在仿真线程处理该帧后可见。
 
-宿主应串行执行生命周期切换与读写。配置时重置模型并提供初始反馈，激活时清除旧指令，记录当前关节位置并以保持模式启动仿真。
+宿主应串行执行生命周期切换与读写。配置时重置模型并提供初始反馈。激活会清除旧指令，保留同一份仿真状态，进入保持后才启动控制器。
 停用时等待线程退出，保留最后的位置和速度，清零命令与力矩。再次激活从保留的状态继续。
 关闭、错误处理和析构都会回收线程。
 

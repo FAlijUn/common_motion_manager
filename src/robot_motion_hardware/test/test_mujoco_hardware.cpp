@@ -286,6 +286,69 @@ TEST_F(MujocoHardware, AdvancesWithoutWritesAndMatchesDirectMuJoCoForEveryJoint)
   }
 }
 
+TEST_F(MujocoHardware, PassiveSimulationContinuesIntoPowerOnWithoutReset)
+{
+  const auto robot = RobotModelFactory::create({ "moveit", "unitree_g1", "none", BaseType::kFixed });
+  auto config = mujoco_config;
+  config.power_on_delay = 0.4;
+  const auto xml = robot_motion_hardware::generate_hardware_description(*robot, config);
+  const auto systems = hw::parse_control_resources_from_urdf(xml);
+  ASSERT_EQ(systems.size(), 1u);
+  ASSERT_DOUBLE_EQ(std::stod(systems.front().hardware_parameters.at("power_on_delay")), config.power_on_delay);
+  robot_motion_hardware::MujocoHardware hardware;
+  ASSERT_EQ(hardware.on_init(systems.front()), hw::CallbackReturn::SUCCESS);
+  auto commands = hardware.export_command_interfaces();
+  const auto states = hardware.export_state_interfaces();
+  const rclcpp_lifecycle::State previous;
+  ASSERT_EQ(hardware.on_configure(previous), hw::CallbackReturn::SUCCESS);
+  for(auto& command : commands)
+  {
+    if(command.get_interface_name() == "effort")
+    {
+      command.set_value(1.0);
+    }
+  }
+  ASSERT_EQ(hardware.write(start, period), hw::return_type::OK);
+  std::this_thread::sleep_for(80ms);
+  ASSERT_EQ(hardware.read(start, period), hw::return_type::OK);
+  bool moving = false;
+  for(const auto& state : states)
+  {
+    if(state.get_interface_name() == "effort")
+    {
+      EXPECT_DOUBLE_EQ(state.get_value(), 0.0);
+    }
+    if(state.get_interface_name() == "velocity" && std::abs(state.get_value()) > 0.1)
+    {
+      moving = true;
+    }
+  }
+  EXPECT_TRUE(moving);
+  ASSERT_EQ(hardware.on_activate(previous), hw::CallbackReturn::SUCCESS);
+  for(const auto& command : commands)
+  {
+    EXPECT_DOUBLE_EQ(command.get_value(), 0.0);
+  }
+  std::this_thread::sleep_for(350ms);
+  ASSERT_EQ(hardware.on_deactivate(previous), hw::CallbackReturn::SUCCESS);
+  const auto* frame = hardware.try_acquire_mujoco_state();
+  ASSERT_NE(frame, nullptr);
+  ASSERT_GT(frame->time, config.power_on_delay);
+  robot_mujoco_model::MujocoModel reference(robot->world_description());
+  while(reference.data().time < config.power_on_delay)
+  {
+    reference.step();
+  }
+  const int elbow = mj_name2id(&reference.model(), mjOBJ_JOINT, "left_elbow_joint");
+  ASSERT_GE(elbow, 0);
+  const int index = reference.model().jnt_qposadr[elbow];
+  ASSERT_GT(std::abs(reference.data().qpos[index]), 0.1);
+  EXPECT_NEAR(frame->qpos[index], reference.data().qpos[index], 0.02);
+  EXPECT_NEAR(frame->qvel[reference.model().jnt_dofadr[elbow]], 0.0, 0.05);
+  ASSERT_EQ(hardware.on_configure(previous), hw::CallbackReturn::SUCCESS);
+  EXPECT_EQ(hardware.on_cleanup(previous), hw::CallbackReturn::SUCCESS);
+}
+
 TEST_F(MujocoHardware, HoldsOnActivationAndRecapturesAfterImpedanceControl)
 {
   const auto robot = RobotModelFactory::create({ "moveit", "unitree_g1", "none", BaseType::kFixed });

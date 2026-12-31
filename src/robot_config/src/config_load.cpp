@@ -40,7 +40,16 @@ HardwareConfig read_hardware(const YAML::Node& hardware, const std::string& file
   {
     throw std::invalid_argument(file + ": expected a nonempty hardware.plugin");
   }
-  return {plugin.Scalar()};
+  HardwareConfig config{plugin.Scalar()};
+  if(const auto delay = hardware["power_on_delay"])
+  {
+    config.power_on_delay = delay.as<double>(-1.0);
+    if(!std::isfinite(config.power_on_delay) || config.power_on_delay < 0.0)
+    {
+      throw std::invalid_argument(file + ": hardware.power_on_delay must be finite and nonnegative");
+    }
+  }
+  return config;
 }
 
 void read_trajectory(const YAML::Node& settings, const std::string& context, ControllerConfig& config)

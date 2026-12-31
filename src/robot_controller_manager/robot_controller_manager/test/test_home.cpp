@@ -28,6 +28,11 @@ protected:
   {
     robot_config::RobotConfig config{ "curobo", "unitree_g1", tool, robot_config::BaseType::kFixed };
     config.hardware.plugin = "robot_motion_hardware/MujocoHardware";
+    // Exercise the default G1 power-on sequence as well as immediate activation with tools.
+    if(tool == "none" && !arms_only)
+    {
+      config.hardware.power_on_delay = 2.0;
+    }
     const auto model = robot_model_interface::RobotModelFactory::create(config);
     const auto pose = robot_meta_task::load_home_pose(model->urdf_model());
     robot_controller_manager::RobotControllerManager manager;

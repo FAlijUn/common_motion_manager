@@ -43,6 +43,7 @@ struct TaskManagerConfig
 struct HardwareConfig
 {
   std::string plugin;
+  double power_on_delay{0.0};  // Seconds of passive simulation before activation.
 };
 
 struct RobotConfig

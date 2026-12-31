@@ -41,19 +41,23 @@ source install/setup.bash
 ## 实时观察 Home
 
 每个终端进入同一容器中的 `/workspace` 并执行 `source install/setup.bash`。观察回位时建议使用
-`robot.base_type: fixed`，修改配置后先重新编译 `robot_config`。默认浮动基座在没有支撑时会倒下。
+`robot.base_type: fixed`，修改配置后先重新编译 `robot_config`。浮动基座在没有支撑时会倒下。
 
 ```bash
-# 终端 A 启动唯一的物理仿真
-ros2 run robot_task_manager robot_task_manager_node
-
-# 终端 B 启动窗口，也可用 ros2 launch robot_motion_mujoco display.launch.py viewer:=live
+# 终端 A 先启动窗口，等待硬件状态
 ros2 run robot_motion_mujoco mujoco_viewer
 
-# 终端 C 发送回位任务
+# 终端 B 启动唯一的物理仿真，观察重力下垂和自动上电
+ros2 run robot_task_manager robot_task_manager_node
+
+# 终端 C 等待任务服务就绪后发送回位任务
 ros2 action send_goal /robot_task_manager/execute_task robot_task_msg/action/ExecuteTask \
   '{task_name: home, parameters: "{}"}' --feedback
 ```
+
+G1 配置中的 `hardware.power_on_delay: 2.0` 让关节在重力下自由运动 2 秒，然后自动保持当时的姿态。
+设为 `0` 或省略该项可立即上电。仅启动 Viewer 时显示 `Waiting for data`，窗口不会自行仿真。
+上电与 Home 共用同一份硬件仿真状态。想再次观察下垂过程，保留 Viewer 并重启任务节点。
 
 窗口以 BestEffort、深度 1 订阅 `/mujoco/state`。ROS 回调把最新消息放入三缓冲，
 Studio 的 `ModelPlugin::do_update` 在其物理线程读取 `time`、`qpos` 和 `qvel`，

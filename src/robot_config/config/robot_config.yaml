@@ -6,6 +6,7 @@ robot:
 
 hardware:
   plugin: robot_motion_hardware/MujocoHardware  # pluginlib 注册名
+  power_on_delay: 2.0  # MuJoCo 上电前的无驱动力矩仿真时长，单位秒。设为 0 或省略时立即上电。
 
 controller_manager:
   update_rate: 500.0   # 控制线程频率，单位 Hz。500 Hz 对应 2 ms。
