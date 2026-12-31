@@ -16,6 +16,7 @@
 #include <algorithm>
 #include <chrono>
 #include <cmath>
+#include <initializer_list>
 #include <limits>
 #include <thread>
 
@@ -77,6 +78,92 @@ TEST_F(MujocoHardware, CreatesImusOnlyWhenInitializingHardware)
   info.hardware_parameters["imu_frames"] = "missing_imu";
   robot_motion_hardware::MujocoHardware invalid;
   EXPECT_EQ(invalid.on_init(info), hw::CallbackReturn::ERROR);
+}
+
+TEST_F(MujocoHardware, SamplesImusAndJointsAtTheSameSimulationTime)
+{
+  auto config = mujoco_config;
+  config.imu_frames = { "imu_in_torso", "imu_in_pelvis" };
+  const auto robot = RobotModelFactory::create({ "moveit", "unitree_g1", "none", BaseType::kFixed });
+  const auto xml = robot_motion_hardware::generate_hardware_description(*robot, config);
+  const auto systems = hw::parse_control_resources_from_urdf(xml);
+  ASSERT_EQ(systems.size(), 1u);
+  robot_motion_hardware::MujocoHardware hardware;
+  ASSERT_EQ(hardware.on_init(systems.front()), hw::CallbackReturn::SUCCESS);
+  const auto& state = hardware.hardware_state();
+  ASSERT_EQ(state.imus.size(), 2u);
+  const auto* storage = state.imus.data();
+  EXPECT_EQ(state.imus[0].orientation_covariance[0], -1.0);
+  const rclcpp_lifecycle::State previous;
+  ASSERT_EQ(hardware.on_configure(previous), hw::CallbackReturn::SUCCESS);
+  EXPECT_EQ(state.imus[0].header.frame_id, "imu_in_torso");
+  EXPECT_EQ(state.imus[1].header.frame_id, "imu_in_pelvis");
+  EXPECT_DOUBLE_EQ(state.imus[1].orientation.w, 1.0);
+  EXPECT_NEAR(state.imus[1].linear_acceleration.z, 9.81, 1e-8);
+  EXPECT_EQ(rclcpp::Time(state.joints.header.stamp).nanoseconds(), 0);
+
+  auto commands = hardware.export_command_interfaces();
+  const auto yaw = std::find_if(commands.begin(), commands.end(), [](const auto& command) {
+    return command.get_name() == "waist_yaw_joint/effort";
+  });
+  ASSERT_NE(yaw, commands.end());
+  ASSERT_EQ(hardware.on_activate(previous), hw::CallbackReturn::SUCCESS);
+  yaw->set_value(2.0);
+  ASSERT_EQ(hardware.write(start, period), hw::return_type::OK);
+  const auto deadline = std::chrono::steady_clock::now() + 1s;
+  while(std::chrono::steady_clock::now() < deadline && std::abs(state.imus[0].angular_velocity.z) < 0.05)
+  {
+    std::this_thread::sleep_for(2ms);
+    ASSERT_EQ(hardware.read(start, period), hw::return_type::OK);
+  }
+  ASSERT_GT(std::abs(state.imus[0].angular_velocity.z), 0.04);
+  EXPECT_NEAR(state.imus[1].angular_velocity.z, 0.0, 1e-10);
+  EXPECT_EQ(state.imus.data(), storage);
+  ASSERT_GT(rclcpp::Time(state.joints.header.stamp).nanoseconds(), 0);
+
+  // Recompute the measurements independently from the exact joints and forces returned by read().
+  robot_mujoco_model::MujocoModel reference(robot->world_description(), config.imu_frames);
+  const auto& model = reference.model();
+  auto& data = reference.data();
+  for(std::size_t i = 0; i < state.joints.name.size(); ++i)
+  {
+    const int id = mj_name2id(&model, mjOBJ_JOINT, state.joints.name[i].c_str());
+    ASSERT_GE(id, 0);
+    data.qpos[model.jnt_qposadr[id]] = state.joints.position[i];
+    data.qvel[model.jnt_dofadr[id]] = state.joints.velocity[i];
+    data.qfrc_applied[model.jnt_dofadr[id]] = state.joints.effort[i];
+  }
+  mj_forward(&model, &data);
+  for(const auto& imu : state.imus)
+  {
+    SCOPED_TRACE(imu.header.frame_id);
+    EXPECT_EQ(imu.header.stamp, state.joints.header.stamp);
+    EXPECT_EQ(imu.orientation_covariance[0], 0.0);
+    EXPECT_EQ(imu.angular_velocity_covariance[0], 0.0);
+    EXPECT_EQ(imu.linear_acceleration_covariance[0], 0.0);
+    const auto check = [&](const char* suffix, std::initializer_list<double> values) {
+      const auto name = imu.header.frame_id + suffix;
+      const int id = mj_name2id(&model, mjOBJ_SENSOR, name.c_str());
+      ASSERT_GE(id, 0);
+      int offset = model.sensor_adr[id];
+      for(const auto value : values)
+      {
+        EXPECT_NEAR(value, data.sensordata[offset], 1e-7) << name;
+        ++offset;
+      }
+    };
+    const auto& q = imu.orientation;
+    const auto& v = imu.angular_velocity;
+    const auto& a = imu.linear_acceleration;
+    check("_framequat", { q.w, q.x, q.y, q.z });
+    check("_gyro", { v.x, v.y, v.z });
+    check("_accelerometer", { a.x, a.y, a.z });
+  }
+  ASSERT_EQ(hardware.on_deactivate(previous), hw::CallbackReturn::SUCCESS);
+  ASSERT_EQ(hardware.on_configure(previous), hw::CallbackReturn::SUCCESS);
+  EXPECT_EQ(state.imus.data(), storage);
+  EXPECT_EQ(rclcpp::Time(state.imus[0].header.stamp).nanoseconds(), 0);
+  EXPECT_NEAR(state.imus[0].angular_velocity.z, 0.0, 1e-10);
 }
 
 template <typename Predicate>
@@ -211,6 +298,7 @@ TEST_F(MujocoHardware, CapturesCompleteMujocoMessagesIndependentlyOfControlReads
 
     const rclcpp_lifecycle::State previous;
     ASSERT_EQ(hardware.on_configure(previous), hw::CallbackReturn::SUCCESS);
+    EXPECT_TRUE(hardware.hardware_state().imus.empty());
     const auto* initial = hardware.try_acquire_mujoco_state();
     ASSERT_NE(initial, nullptr);
     check_frame(*initial);

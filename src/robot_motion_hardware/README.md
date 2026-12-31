@@ -110,7 +110,7 @@ robot_common::TripleBuffer feedback{ robot_motion_hardware::HardwareState(names)
 robot_common::TripleBuffer commands{ robot_motion_hardware::HardwareCommand(names.size()) };
 ```
 
-当前 MuJoCo 插件采集关节反馈，`imus` 为空。每次发布前，生产者按索引写完整帧，保持数组长度、关节名与传感器坐标系不变。CAN 驱动先在接收线程中收齐本帧数据。
+MuJoCo 插件将关节反馈和已配置的 IMU 读数写入同一个 `HardwareState`。每次发布前，生产者按索引写完整帧，保持数组长度、关节名与传感器坐标系不变。CAN 驱动先在接收线程中收齐本帧数据。
 反馈和指令各自维护递增的 `sequence`，初值为零。生产者在槽位外维护计数器，避免轮换槽位时重复编号。
 `stamp` 使用主机的 `std::chrono::steady_clock`，分别记录反馈采样或接收时刻、指令生成时刻，供本机判断数据时效。
 
@@ -126,8 +126,16 @@ hardware:
 
 `MujocoHardware` 初始化时按 URDF 中的同名 link 放置传感器。每个坐标系生成三组原生读数，
 分别为 `<frame>_framequat`（相对世界的姿态真值，顺序为 w、x、y、z）、`<frame>_gyro`（局部角速度，rad/s）
-和 `<frame>_accelerometer`（局部比力，m/s²）。当前读数保留在 `mjData::sensordata` 中，尚未写入 `HardwareState::imus`。
-`model_preview` 和 `mujoco_viewer` 不创建这些传感器。
+和 `<frame>_accelerometer`（局部比力，m/s²）。`model_preview` 和 `mujoco_viewer` 不创建这些传感器。
+
+插件在初始化时缓存各传感器在 `mjData::sensordata` 中的偏移量，并为三缓冲的每个槽位预分配 `HardwareState::imus`。
+启用 IMU 后，仿真线程在每帧最后一个物理子步结束后调用一次 `mj_forward`，让读数与积分后的关节状态对齐。
+每个 `sensor_msgs::msg::Imu` 的 `header.frame_id` 为配置的 link 名，四元数按 ROS 字段 x、y、z、w 写入。
+关节和 IMU 的 `header.stamp` 使用同一仿真时刻，仿真复位时归零。整帧的 `stamp` 仍使用主机单调时钟。
+首次采样前，各协方差矩阵首元素为 -1。采样成功后矩阵全零，表示协方差未知。
+
+直接使用插件时，宿主线程可在 `read()` 成功后通过 `hardware_state().imus` 查看最近一帧。
+该引用由硬件持有，下一次读取或生命周期切换可能更新其内容。当前未导出 IMU 的 ros2_control 状态接口，也未发布 IMU 话题。
 
 ## MuJoCo 状态快照
 

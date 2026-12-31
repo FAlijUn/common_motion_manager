@@ -8,6 +8,7 @@
 #include <pluginlib/class_list_macros.hpp>
 #include <rclcpp/logging.hpp>
 #include <rclcpp/rate.hpp>
+#include <rclcpp/time.hpp>
 #include <rclcpp/utilities.hpp>
 #include <robot_mujoco_model/mujoco_model.hpp>
 
@@ -95,6 +96,24 @@ MujocoHardware::Joint MujocoHardware::map_joint(const hardware_interface::Compon
   }
   // Free joints use seven position coordinates and six velocity coordinates.
   return { joint.name, model.jnt_qposadr[id], model.jnt_dofadr[id], lower, upper };
+}
+
+MujocoHardware::ImuOffsets MujocoHardware::map_imu(const std::string& frame) const
+{
+  const auto& model = scene_->model();
+  const int site = mj_name2id(&model, mjOBJ_SITE, frame.c_str());
+  const auto offset = [&](const char* suffix, mjtSensor type, int dimension) {
+    const auto name = frame + suffix;
+    const int id = mj_name2id(&model, mjOBJ_SENSOR, name.c_str());
+    if(site < 0 || id < 0 || model.sensor_type[id] != type || model.sensor_dim[id] != dimension ||
+       model.sensor_objtype[id] != mjOBJ_SITE || model.sensor_objid[id] != site)
+    {
+      throw_config_error("Missing or incompatible MuJoCo IMU sensor: " + name);
+    }
+    return model.sensor_adr[id];
+  };
+  return { offset("_framequat", mjSENS_FRAMEQUAT, 4), offset("_gyro", mjSENS_GYRO, 3),
+           offset("_accelerometer", mjSENS_ACCELEROMETER, 3) };
 }
 
 void MujocoHardware::initialize_virtual_support(const hardware_interface::HardwareInfo& info)
@@ -191,12 +210,18 @@ hardware_interface::CallbackReturn MujocoHardware::on_init(const hardware_interf
     }
     hold_acceleration_.resize(scene_->model().nv);
     hold_torque_.resize(scene_->model().nv);
-    state_ = HardwareState(joints_.size());
-    state_.joints.name.reserve(joints_.size());
+    imu_offsets_.reserve(imu_frames.size());
+    for(const auto& frame : imu_frames)
+    {
+      imu_offsets_.push_back(map_imu(frame));
+    }
+    std::vector<std::string> joint_names;
+    joint_names.reserve(joints_.size());
     for(const auto& joint : joints_)
     {
-      state_.joints.name.push_back(joint.name);
+      joint_names.push_back(joint.name);
     }
+    state_ = HardwareState(joint_names, imu_frames);
     command_ = HardwareCommand(joints_.size());
     submitted_ = HardwareCommand(joints_.size());
     state_buffer_.emplace(state_);
@@ -559,6 +584,11 @@ bool MujocoHardware::step()
       return false;
     }
   }
+  if(!imu_offsets_.empty())
+  {
+    // mj_step samples before integration. Refresh once at the final joint state of this frame.
+    mj_forward(&scene_->model(), &scene_->data());
+  }
   return true;
 }
 
@@ -616,6 +646,38 @@ bool MujocoHardware::publish_state()
       RCLCPP_ERROR(logger_, "Non-finite joint state for %s", joint.name.c_str());
       return false;
     }
+  }
+  frame.joints.header.stamp = rclcpp::Time(std::llround(data.time * 1e9));
+  for(std::size_t i = 0; i < imu_offsets_.size(); ++i)
+  {
+    const auto& offsets = imu_offsets_[i];
+    const auto* q = data.sensordata + offsets.orientation;
+    const auto* gyro = data.sensordata + offsets.angular_velocity;
+    const auto* accel = data.sensordata + offsets.linear_acceleration;
+    auto& imu = frame.imus[i];
+    const auto finite = [](double value) { return std::isfinite(value); };
+    if(!std::all_of(q, q + 4, finite) || !std::all_of(gyro, gyro + 3, finite) ||
+       !std::all_of(accel, accel + 3, finite))
+    {
+      RCLCPP_ERROR(logger_, "Non-finite IMU state for %s", imu.header.frame_id.c_str());
+      return false;
+    }
+    imu.header.stamp = frame.joints.header.stamp;
+    // MuJoCo framequat is w, x, y, z. Gyro and specific force are already in the site frame.
+    imu.orientation.w = q[0];
+    imu.orientation.x = q[1];
+    imu.orientation.y = q[2];
+    imu.orientation.z = q[3];
+    imu.angular_velocity.x = gyro[0];
+    imu.angular_velocity.y = gyro[1];
+    imu.angular_velocity.z = gyro[2];
+    imu.linear_acceleration.x = accel[0];
+    imu.linear_acceleration.y = accel[1];
+    imu.linear_acceleration.z = accel[2];
+    // The measurements are available, with unknown covariance.
+    imu.orientation_covariance[0] = 0.0;
+    imu.angular_velocity_covariance[0] = 0.0;
+    imu.linear_acceleration_covariance[0] = 0.0;
   }
   frame.sequence = ++state_sequence_;
   frame.stamp = std::chrono::steady_clock::now();

@@ -17,7 +17,7 @@ target_link_libraries(my_target PRIVATE robot_common::robot_common)
 [StateFrame](include/robot_common/state_frame.hpp) 的存储。数据直接写入 ROS 2 官方消息，进程内仍通过三缓冲交换，不要求启动话题发布器。
 
 - `joints` 是一条 `sensor_msgs::msg::JointState`，`name[i]`、`position[i]`、`velocity[i]` 和 `effort[i]` 对应同一关节。旋转关节使用 rad、rad/s、N·m，移动关节使用 m、m/s、N。
-- `imus` 为 `std::vector<sensor_msgs::msg::Imu>`，通过 `header.frame_id` 区分传感器。读取端初始化时可以传入固定的 IMU 坐标系列表。尚未采集的分量对应的协方差数组首元素为 `-1`，全零表示协方差未知。当前 MuJoCo 硬件尚未接入 IMU 采样，实际运行时 `imus` 为空。
+- `imus` 为 `std::vector<sensor_msgs::msg::Imu>`，通过 `header.frame_id` 区分传感器。读取端初始化时可以传入固定的 IMU 坐标系列表。尚未采集的分量对应的协方差数组首元素为 `-1`，全零表示协方差未知。MuJoCo 的 `HardwareState::imus` 按 `hardware.imu_frames` 的配置顺序采样，未配置时为空。任务层的 `RobotState` 仍只接收关节反馈。
 - `sequence` 用于识别跳帧，`stamp` 使用单调时钟判断本机数据时效。消息的 `header.stamp` 保留数据源提供的时间，未提供时为零。发布到 ROS 话题前应按实际采样时间填写消息头。
 
 [RobotStateReader](include/robot_common/robot_state_reader.hpp) 由具体数据源实现 `try_acquire()`。

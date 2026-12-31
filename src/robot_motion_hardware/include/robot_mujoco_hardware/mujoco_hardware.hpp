@@ -52,6 +52,9 @@ public:
   hardware_interface::return_type read(const rclcpp::Time& time, const rclcpp::Duration& period) override;
   hardware_interface::return_type write(const rclcpp::Time& time, const rclcpp::Duration& period) override;
 
+  // Host thread only. The next read or lifecycle transition may update this snapshot.
+  const HardwareState& hardware_state() const noexcept { return state_; }
+
   // The publisher owns the read slot whenever the simulation thread is running.
   // Consume the frame before the next acquisition or activation.
   const robot_mujoco_interfaces::msg::MujocoState* try_acquire_mujoco_state() noexcept;
@@ -78,6 +81,14 @@ private:
     bool impedance_control{};
   };
 
+  struct ImuOffsets
+  {
+    int orientation;
+    int angular_velocity;
+    int linear_acceleration;
+  };
+
+  ImuOffsets map_imu(const std::string& frame) const;
   Joint map_joint(const hardware_interface::ComponentInfo& joint, const urdf::Model& urdf) const;
   void initialize_virtual_support(const hardware_interface::HardwareInfo& info);
   hardware_interface::CallbackReturn start_simulation();
@@ -101,6 +112,7 @@ private:
   double initial_lift_height_{};
   int physics_substeps_{ 1 };
   std::vector<Joint> joints_;
+  std::vector<ImuOffsets> imu_offsets_;
   std::vector<double> hold_acceleration_;
   std::vector<double> hold_torque_;
 
