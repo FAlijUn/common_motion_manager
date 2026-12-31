@@ -294,6 +294,11 @@ protected:
     EXPECT_EQ(std::set<std::string>(selected.begin(), selected.end()), expected);
   }
 
+  bool validate_switch(const ControllerSwitchRequest& request, std::string& error) const
+  {
+    return manager.validate_switch_request(request, error);
+  }
+
   void select_on_start(const std::vector<std::string>& names)
   {
     manager.initial_active_controllers_ = names;
@@ -978,6 +983,66 @@ TEST_F(ControlLoopTest, ConfiguresOnlyAssembledControllerGroupsOnStart)
     check_claims(false);
     check_controllers(tool == "unitree_g1", lifecycle_msgs::msg::State::PRIMARY_STATE_INACTIVE);
   }
+}
+
+TEST_F(ControlLoopTest, ValidatesSwitchNamesOnSubmissionWithoutChangingTheActiveControllers)
+{
+  add_hardware("drive");
+  add_probe("writer");
+  add_probe("standby");
+  select_on_start({ "writer" });
+  ASSERT_TRUE(manager.start());
+
+  const auto reject = [&](const ControllerSwitchRequest& request, const std::string& reason) {
+    const auto result = manager.switch_controllers(request);
+    EXPECT_EQ(result.status, ControllerSwitchStatus::kFailed);
+    EXPECT_EQ(result.request_id, 0u);
+    EXPECT_NE(result.message.find(reason), std::string::npos) << result.message;
+  };
+  reject({}, "empty");
+  reject({ { "" }, {} }, "name cannot be empty");
+  reject({ { "missing" }, {} }, "Unknown controller 'missing'");
+  reject({ { "standby" }, { "missing" } }, "Unknown controller 'missing'");
+  reject({ { "standby", "standby" }, {} }, "Duplicate controller 'standby' in activate");
+  reject({ {}, { "writer", "writer" } }, "Duplicate controller 'writer' in deactivate");
+  reject({ { "standby", "writer" }, { "writer" } }, "'writer' appears in both");
+  // A valid request reaches the execution gate without being queued until switching is enabled.
+  reject({ { "standby" }, { "writer" } }, "Runtime controller switching is not enabled");
+
+  EXPECT_EQ(active_controllers(), std::vector<std::string>{ "writer" });
+  EXPECT_TRUE(resources().command_interface_is_claimed("drive/position"));
+  EXPECT_FALSE(info("standby").has_assigned_interfaces());
+  EXPECT_TRUE(manager.running());
+}
+
+TEST_F(ControlLoopTest, SwitchValidationAcceptsStableStatesAndDoesNotChangeLoans)
+{
+  add_hardware("drive");
+  auto& writer = add_probe("writer");
+  auto& standby = add_probe("standby");
+  std::string error;
+  EXPECT_FALSE(validate_switch({ { "writer" }, {} }, error));
+  EXPECT_NE(error.find("writer"), std::string::npos);
+  EXPECT_NE(error.find("unconfigured"), std::string::npos);
+  ASSERT_NO_FATAL_FAILURE(prepare_interfaces());
+  ASSERT_TRUE(register_references());
+  ASSERT_TRUE(activate("writer"));
+
+  EXPECT_TRUE(validate_switch({ { "standby" }, { "writer" } }, error));
+  EXPECT_TRUE(error.empty());
+  EXPECT_TRUE(validate_switch({ { "writer" }, {} }, error));
+  EXPECT_TRUE(validate_switch({ {}, { "standby" } }, error));
+  EXPECT_TRUE(validate_switch({ { "writer" }, { "standby" } }, error));
+  EXPECT_EQ(writer.get_state().id(), lifecycle_msgs::msg::State::PRIMARY_STATE_ACTIVE);
+  EXPECT_EQ(standby.get_state().id(), lifecycle_msgs::msg::State::PRIMARY_STATE_INACTIVE);
+  EXPECT_TRUE(resources().command_interface_is_claimed("drive/position"));
+  EXPECT_FALSE(info("standby").has_assigned_interfaces());
+
+  ASSERT_EQ(standby.get_node()->shutdown().id(), lifecycle_msgs::msg::State::PRIMARY_STATE_FINALIZED);
+  EXPECT_FALSE(validate_switch({ { "writer" }, { "standby" } }, error));
+  EXPECT_NE(error.find("standby"), std::string::npos);
+  EXPECT_NE(error.find("finalized"), std::string::npos);
+  EXPECT_EQ(active_controllers(), std::vector<std::string>{ "writer" });
 }
 
 TEST_F(ControlLoopTest, StartupSelectionLeavesDisabledControllersConfiguredWithoutLoans)

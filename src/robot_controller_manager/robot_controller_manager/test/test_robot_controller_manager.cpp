@@ -37,6 +37,43 @@ protected:
   robot_controller_manager::RobotControllerManager manager;
 };
 
+TEST(ControllerSwitchResult, OnlySuccessAndFailureAreTerminal)
+{
+  robot_controller_manager::ControllerSwitchResult result;
+  result.status = robot_controller_manager::ControllerSwitchStatus::kPending;
+  EXPECT_FALSE(result.finished());
+  result.status = robot_controller_manager::ControllerSwitchStatus::kRunning;
+  EXPECT_FALSE(result.finished());
+  result.status = robot_controller_manager::ControllerSwitchStatus::kSucceeded;
+  EXPECT_TRUE(result.finished());
+  result.status = robot_controller_manager::ControllerSwitchStatus::kFailed;
+  EXPECT_TRUE(result.finished());
+}
+
+TEST_F(ControllerManager, SwitchSubmissionCannotLeaveAnUnserviceableRequestPending)
+{
+  const robot_controller_manager::ControllerSwitchRequest request{
+    { "lower_body_hold_controller" }, { "lower_body_passthrough_controller" }
+  };
+  const auto stopped = manager.switch_controllers(request);
+  EXPECT_EQ(stopped.status, robot_controller_manager::ControllerSwitchStatus::kFailed);
+  EXPECT_EQ(stopped.request_id, 0u);
+  EXPECT_FALSE(stopped.message.empty());
+  EXPECT_FALSE(manager.switch_result(stopped.request_id));
+
+  ASSERT_TRUE(manager.initialize(config, *model));
+  ASSERT_TRUE(manager.start());
+  const auto publisher = manager.motion_targets();
+  ASSERT_TRUE(publisher);
+  const auto rejected = manager.switch_controllers(request);
+  EXPECT_EQ(rejected.status, robot_controller_manager::ControllerSwitchStatus::kFailed);
+  EXPECT_EQ(rejected.request_id, 0u);
+  EXPECT_FALSE(rejected.message.empty());
+  EXPECT_FALSE(manager.switch_result(1));
+  EXPECT_TRUE(manager.running());
+  EXPECT_EQ(manager.motion_targets(), publisher);
+}
+
 TEST_F(ControllerManager, CanStopBeforeFirstStart)
 {
   manager.stop();

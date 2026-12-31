@@ -23,6 +23,7 @@
 #include <ranges>
 #include <set>
 #include <stdexcept>
+#include <string_view>
 #include <system_error>
 #include <utility>
 #include <vector>
@@ -768,6 +769,11 @@ bool RobotControllerManager::assign_interfaces()
 
 void RobotControllerManager::stop_components() noexcept
 {
+  // A hardware fault can initiate teardown while a task is inspecting controller states.
+  {
+    std::lock_guard guard(loop_->switch_validation_mutex);
+    loop_->stop_requested = true;
+  }
   if(robot_state_)
   {
     robot_state_->close();
@@ -861,6 +867,79 @@ bool RobotControllerManager::shutdown_resources() noexcept
     RCLCPP_ERROR(logger_, "Hardware shutdown failed: %s", error.what());
   }
   return false;
+}
+
+bool RobotControllerManager::validate_switch_request(const ControllerSwitchRequest& request, std::string& error) const
+{
+  error.clear();
+  if(request.activate.empty() && request.deactivate.empty())
+  {
+    error = "Controller switch request is empty";
+    return false;
+  }
+
+  std::map<std::string_view, bool> requested;
+  const auto validate = [&](const std::vector<std::string>& names, bool activate) {
+    for(const auto& name : names)
+    {
+      if(name.empty())
+      {
+        error = "Controller name cannot be empty";
+        return false;
+      }
+      const auto [entry, inserted] = requested.emplace(name, activate);
+      if(!inserted)
+      {
+        if(entry->second != activate)
+        {
+          error = "Controller '" + name + "' appears in both activate and deactivate";
+        }
+        else
+        {
+          error = "Duplicate controller '" + name + "' in " + (activate ? "activate" : "deactivate");
+        }
+        return false;
+      }
+      const auto it = controllers_.find(name);
+      if(it == controllers_.end())
+      {
+        error = "Unknown controller '" + name + "'";
+        return false;
+      }
+      // Both stable states are valid, including requests already at their target state.
+      const auto& state = it->second.controller->get_state();
+      if(state.id() != lifecycle_msgs::msg::State::PRIMARY_STATE_ACTIVE &&
+         state.id() != lifecycle_msgs::msg::State::PRIMARY_STATE_INACTIVE)
+      {
+        error = "Cannot switch controller '" + name + "' from state '" + state.label() + "'";
+        return false;
+      }
+    }
+    return true;
+  };
+  return validate(request.activate, true) && validate(request.deactivate, false);
+}
+
+ControllerSwitchResult RobotControllerManager::switch_controllers(const ControllerSwitchRequest& request)
+{
+  std::lock_guard guard(loop_->switch_validation_mutex);
+  if(!running() || loop_->stop_requested.load())
+  {
+    return { 0, ControllerSwitchStatus::kFailed, "Controller manager is not running" };
+  }
+  std::string error;
+  if(!validate_switch_request(request, error))
+  {
+    return { 0, ControllerSwitchStatus::kFailed, std::move(error) };
+  }
+  // Do not acknowledge requests until a control-side consumer can complete them.
+  return { 0, ControllerSwitchStatus::kFailed, "Runtime controller switching is not enabled" };
+}
+
+std::optional<ControllerSwitchResult> RobotControllerManager::switch_result(std::uint64_t) const
+{
+  // There are no accepted requests until the switch transport is connected.
+  return std::nullopt;
 }
 
 std::shared_ptr<robot_common::MotionTargetPublisher> RobotControllerManager::motion_targets() const

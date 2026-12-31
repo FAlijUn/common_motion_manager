@@ -1,6 +1,7 @@
 #pragma once
 
 #include <robot_controller_manager/controller_info.hpp>
+#include <robot_controller_manager/controller_switch.hpp>
 
 #include <controller_interface/chainable_controller_interface.hpp>
 #include <controller_interface/controller_interface.hpp>
@@ -16,6 +17,8 @@
 #include <atomic>
 #include <map>
 #include <memory>
+#include <mutex>
+#include <optional>
 #include <string>
 #include <thread>
 #include <vector>
@@ -34,12 +37,18 @@ public:
   RobotControllerManager(const RobotControllerManager&) = delete;
   RobotControllerManager& operator=(const RobotControllerManager&) = delete;
 
-  // The host serializes lifecycle calls. Only running() is polled concurrently.
+  // The host serializes lifecycle calls. Switch requests may come from the task thread.
   bool initialize(const robot_config::RobotConfig& config, const robot_model_interface::RobotModelInterface& model);
 
   // Configure all assembled controllers and activate only the startup selection.
   bool start();
   void stop();
+
+  // Task thread only. Submission never waits for a control cycle. Rejection returns ID zero.
+  [[nodiscard]] ControllerSwitchResult switch_controllers(const ControllerSwitchRequest& request);
+  // No result for a rejected, unknown or expired request. Poll from later task ticks.
+  [[nodiscard]] std::optional<ControllerSwitchResult> switch_result(std::uint64_t request_id) const;
+
   // Obtain on the host thread after start(). Each restart creates fresh channels for one task thread.
   std::shared_ptr<robot_common::MotionTargetPublisher> motion_targets() const;
   std::shared_ptr<robot_common::RobotStateReader> robot_state() const;
@@ -62,6 +71,8 @@ private:
   {
     std::atomic<LoopPhase> phase{ LoopPhase::kStopped };
     std::atomic<bool> stop_requested{ false };
+    // Serializes task-side lifecycle reads with the start of teardown, never with update().
+    std::mutex switch_validation_mutex;
     // Startup belongs to the host until it hands cleanup over to the control thread.
     std::atomic<std::thread::id> owner{};
   };
@@ -90,6 +101,7 @@ private:
   // Supply providers before consumers. Deactivation traverses the same list in reverse.
   bool activate_controllers(const std::vector<std::string>& names);
   bool deactivate_controllers(const std::vector<std::string>& names);
+  bool validate_switch_request(const ControllerSwitchRequest& request, std::string& error) const;
   bool set_controllers_active(const std::vector<std::string>& names, bool active);
   bool register_reference_interfaces(ControllerInfo& info);
   bool unregister_reference_interfaces(ControllerInfo& info) noexcept;

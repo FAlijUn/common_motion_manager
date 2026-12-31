@@ -252,6 +252,26 @@ return deactivate_controllers(lower);
 批量方法会分配内存并调用生命周期回调。`start()` 在创建控制线程前执行批量激活。
 停机时单独处理各控制器，避免触发批量停用失败时的恢复逻辑。
 
+## 运行时切换接口
+
+[controller_switch.hpp](include/robot_controller_manager/controller_switch.hpp) 定义任务线程使用的请求和结果。
+`switch_controllers(request)` 接收同一次切换中需要激活和停用的控制器实例名，立即返回结果快照。
+`request_id == 0` 表示提交被拒绝，调用方可读取 `message`，无需继续查询。
+
+接入切换执行逻辑后，任务线程可在后续 tick 调用 `switch_result(request_id)` 查询已受理请求。
+`kPending` 和 `kRunning` 表示尚未结束，`kSucceeded` 和 `kFailed` 为终态。
+查询返回 `std::nullopt` 表示没有对应记录，不应将其当作等待中的请求。
+
+提交时，管理器先检查运行状态，再由任务线程调用 `validate_switch_request()`。
+激活和停用名单至少有一项，实例名必须非空、已加载、没有重复且不能同时出现在两个名单中。
+仅允许 `ACTIVE` 和 `INACTIVE` 状态。已处于目标状态的条目通过校验。
+校验失败时 `message` 返回具体原因。校验不执行生命周期回调，也不申领或释放接口。
+
+当前尚未检查资源冲突和级联依赖，也未接入切换执行逻辑。通过基础校验后仍返回
+`kFailed` 和 `Runtime controller switching is not enabled`，查询返回 `std::nullopt`。
+控制循环不处理切换请求。后续使用 `realtime_tools` 传递请求和结果时，需要单独评估生命周期回调、
+接口申领和释放的耗时。500 Hz 循环的整个周期预算为 2 ms。
+
 ## 控制循环
 
 控制线程由 `rclcpp::WallRate` 调度。每轮开始时用 `RCL_STEADY_TIME` 采样一次，同一轮的
