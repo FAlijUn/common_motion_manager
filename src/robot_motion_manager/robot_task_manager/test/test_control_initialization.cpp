@@ -46,6 +46,10 @@ protected:
     EXPECT_THROW(manager.resources_.joint_index("left_knee_joint"), std::logic_error);
     EXPECT_THROW(manager.resources_.motion_target_layout("left_leg_controller"), std::logic_error);
     EXPECT_FALSE(manager.resources_.publish());
+    const auto rejected = manager.resources_.switch_controllers({ { "left_leg_controller" }, {} });
+    EXPECT_EQ(rejected.request_id, 0u);
+    EXPECT_EQ(rejected.status, robot_common::ControllerSwitchStatus::kFailed);
+    EXPECT_FALSE(manager.resources_.switch_result(1));
   }
 
   static void check_channels(robot_meta_task::TaskResources& task)
@@ -104,7 +108,7 @@ protected:
   const std::filesystem::path directory = std::filesystem::path(__FILE__).parent_path();
 };
 
-TEST_F(ControlInitializationTest, ConnectsOnceAndReplacesBothChannelsOnRestart)
+TEST_F(ControlInitializationTest, ConnectsOnceAndReplacesChannelsOnRestart)
 {
   RobotTaskManager manager(directory / "control.yaml");
   const auto* model = &manager.model();
@@ -129,6 +133,45 @@ TEST_F(ControlInitializationTest, ConnectsOnceAndReplacesBothChannelsOnRestart)
   EXPECT_FALSE(task.publish());
   ASSERT_NO_FATAL_FAILURE(check_channels(task));
   // Leave the second run active to exercise automatic shutdown.
+}
+
+TEST_F(ControlInitializationTest, TaskResourcesSwitchG1ControllersAndCannotReachAnotherRun)
+{
+  RobotTaskManager manager(directory / "control.yaml");
+  ASSERT_TRUE(manager.initialize_control());
+  auto& task = resources(manager);
+  const std::string lower = "lower_body_passthrough_controller";
+  const auto switch_and_check = [&](const robot_common::ControllerSwitchRequest& request) {
+    const auto accepted = task.switch_controllers(request);
+    ASSERT_NE(accepted.request_id, 0u) << accepted.message;
+    EXPECT_EQ(accepted.status, robot_common::ControllerSwitchStatus::kPending);
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(2);
+    auto result = task.switch_result(accepted.request_id);
+    while(result && !result->finished() && std::chrono::steady_clock::now() < deadline)
+    {
+      std::this_thread::sleep_for(std::chrono::milliseconds(1));
+      result = task.switch_result(accepted.request_id);
+    }
+    ASSERT_TRUE(result);
+    EXPECT_EQ(result->request_id, accepted.request_id);
+    EXPECT_EQ(result->status, robot_common::ControllerSwitchStatus::kSucceeded) << result->message;
+  };
+
+  // The waist cannot be stopped while the pass-through controller is using it.
+  const auto rejected = task.switch_controllers({ {}, { "waist_controller" } });
+  EXPECT_EQ(rejected.request_id, 0u);
+  EXPECT_NE(rejected.message.find(lower), std::string::npos);
+  ASSERT_NO_FATAL_FAILURE(switch_and_check({ {}, { lower } }));
+  ASSERT_NO_FATAL_FAILURE(switch_and_check({ {}, { "waist_controller" } }));
+  ASSERT_NO_FATAL_FAILURE(switch_and_check({ { lower, "waist_controller" }, {} }));
+  EXPECT_EQ(task.switch_controllers({ {}, { "waist_controller" } }).request_id, 0u);
+
+  auto previous = task;
+  manager.shutdown_control();
+  ASSERT_TRUE(manager.initialize_control());
+  ASSERT_NO_FATAL_FAILURE(switch_and_check({ { lower }, {} }));
+  EXPECT_EQ(previous.switch_controllers({ {}, { lower } }).request_id, 0u);
+  EXPECT_FALSE(previous.switch_result(1));
 }
 
 TEST_F(ControlInitializationTest, MissingHardwareLeavesModelAvailableAndChannelsDisconnected)

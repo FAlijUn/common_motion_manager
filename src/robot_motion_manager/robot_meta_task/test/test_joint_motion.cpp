@@ -56,6 +56,57 @@ protected:
   robot_meta_task::JointGroupTarget leg{ "leg", { { "knee", 0.7 } } };
 };
 
+TEST_F(JointMotionTest, TaskResourcesForwardSwitchRequestsAndPollWithoutRepublishing)
+{
+  class Switcher final : public robot_common::ControllerSwitcher
+  {
+  public:
+    robot_common::ControllerSwitchResult switch_controllers(const robot_common::ControllerSwitchRequest& request) override
+    {
+      ++submissions;
+      received = request;
+      return { 17, robot_common::ControllerSwitchStatus::kPending, {} };
+    }
+
+    std::optional<robot_common::ControllerSwitchResult> switch_result(std::uint64_t id) const override
+    {
+      if(id != 17)
+      {
+        return std::nullopt;
+      }
+      return result;
+    }
+
+    int submissions{};
+    robot_common::ControllerSwitchRequest received;
+    robot_common::ControllerSwitchResult result{ 17, robot_common::ControllerSwitchStatus::kRunning, {} };
+  };
+
+  auto switcher = std::make_shared<Switcher>();
+  resources.connect_controller_switcher(switcher);
+  const robot_common::ControllerSwitchRequest request{ { "new" }, { "old" } };
+  const auto accepted = resources.switch_controllers(request);
+  EXPECT_EQ(accepted.request_id, 17u);
+  EXPECT_EQ(accepted.status, robot_common::ControllerSwitchStatus::kPending);
+  EXPECT_EQ(switcher->received.activate, request.activate);
+  EXPECT_EQ(switcher->received.deactivate, request.deactivate);
+  EXPECT_FALSE(resources.switch_result(18));
+  const auto running = resources.switch_result(accepted.request_id);
+  ASSERT_TRUE(running);
+  EXPECT_EQ(running->status, robot_common::ControllerSwitchStatus::kRunning);
+  switcher->result = { 17, robot_common::ControllerSwitchStatus::kFailed, "activation rejected" };
+  const auto failed = resources.switch_result(accepted.request_id);
+  ASSERT_TRUE(failed);
+  EXPECT_EQ(failed->status, robot_common::ControllerSwitchStatus::kFailed);
+  EXPECT_EQ(failed->message, "activation rejected");
+  EXPECT_EQ(switcher->submissions, 1);
+  EXPECT_FALSE(resources.has_motion_targets());
+
+  switcher.reset();
+  EXPECT_EQ(resources.switch_controllers(request).request_id, 0u);
+  EXPECT_FALSE(resources.switch_result(accepted.request_id));
+}
+
 TEST_F(JointMotionTest, TaskResourcesCachesJointFeedbackUntilTheNextFrame)
 {
   channels->frame.joints.position[0] = 0.3;

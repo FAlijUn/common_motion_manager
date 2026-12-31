@@ -256,7 +256,8 @@ return deactivate_controllers(lower);
 
 ## 运行时切换接口
 
-[controller_switch.hpp](include/robot_controller_manager/controller_switch.hpp) 定义任务线程使用的请求和结果。
+[controller_switcher.hpp](../../robot_motion_core/robot_common/include/robot_common/controller_switcher.hpp) 定义任务线程使用的切换接口、请求和结果。
+`RobotControllerManager` 实现该接口，任务通过 `TaskResources` 调用。
 `switch_controllers(request)` 接收同一次切换中需要激活和停用的控制器实例名，立即返回结果快照。
 `request_id == 0` 表示提交被拒绝，调用方可读取 `message`，无需继续查询。
 

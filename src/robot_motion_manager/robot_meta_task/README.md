@@ -73,6 +73,20 @@ if(state && !state->is_stale(std::chrono::milliseconds(100)))
 - `is_stale(timeout)` 比较单调时钟与快照的 `stamp`，间隔达到阈值时返回 `true`。控制循环停止后缓存仍可读，使用前应检查时效。
 - 缓存归 `TaskResources` 所有，仅在同一任务线程内使用。下一次成功读取会覆盖数据。重新连接或传入 `nullptr` 会清空缓存，重连后需重新解析索引。
 
+## 在任务中请求控制器切换
+
+`RobotTaskManager::initialize_control()` 将 [ControllerSwitcher](../../robot_motion_core/robot_common/include/robot_common/controller_switcher.hpp)
+连接到 `TaskResources`。任务只依赖 `robot_common` 的接口。单独创建资源时，宿主持有切换器的
+`shared_ptr` 并调用 `resources.connect_controller_switcher(switcher)`。资源只保存弱引用。
+
+1. 在任务线程调用一次 `resources.switch_controllers(request)`。请求的 `activate` 和 `deactivate` 填写控制器实例名。
+2. 若返回的 `request_id` 为 0，提交已被拒绝，读取 `message` 后结束本次尝试。否则保存 ID。
+3. 后续 tick 调用 `resources.switch_result(request_id)`。在 `kPending` 或 `kRunning` 时继续等待，
+   在 `kSucceeded` 或 `kFailed` 时处理结果。不要在同一个 tick 内循环等待或重复提交。
+
+断开连接后，提交返回失败，查询返回 `std::nullopt`。未知或过期的 ID 也返回 `std::nullopt`。
+每次重新初始化控制系统后，应丢弃旧请求 ID。Home 不会自动提交切换请求。
+
 ## 独立任务线程的目标发布
 
 同一行为树的节点共享一个 [TaskResources](include/robot_meta_task/task_resources.hpp)。宿主在控制器启动后调用
@@ -114,7 +128,7 @@ const bool accepted = resources.publish();
 
 ## 在任务线程执行 Home
 
-`RobotControllerManager` 启动后，宿主将本次运行的两个通道连接到同一个 `TaskResources`。创建任务时会校验各组是否可写、关节顺序和反馈索引。资源对象必须比任务存活更久。控制器重启后，重新连接通道并重建任务。
+独立运行 Home 时，只需将反馈和运动目标两个通道连接到同一个 `TaskResources`。创建任务时会校验各组是否可写、关节顺序和反馈索引。资源对象必须比任务存活更久。控制器重启后，重新连接通道并重建任务。
 
 ```cpp
 #include <home/home.hpp>

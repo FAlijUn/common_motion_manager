@@ -30,6 +30,13 @@ ros2 action send_goal /robot_task_manager/execute_task robot_task_msg/action/Exe
 
 `parameters` 为 JSON 对象字符串，空字符串和 `{}` 都会使用配置中的全部可用组。例如 `{"groups":["waist","left_arm","right_arm"]}` 只让腰部和双臂回位。选择部分关节组时，调用方需保证其他部位有支撑。
 
+## 任务资源
+
+`initialize_control()` 启动控制循环后，将整机反馈、运动目标发布和控制器切换连接到同一个
+[`TaskResources`](../robot_meta_task/README.md#在任务中请求控制器切换)。任务在进程内提交切换请求，
+在后续 tick 查询结果。切换请求复用控制器管理器的单槽位。当前 Home 的行为树保持不变。
+`shutdown_control()` 先等待任务线程退出，再断开资源并销毁控制器管理器。
+
 ## 调度与取消
 
 1. Action 回调在互斥锁保护下预留唯一槽位。任务线程未启动、任务名未知或已有任务占用槽位时，直接拒绝请求，不排队、不抢占。

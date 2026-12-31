@@ -6,6 +6,30 @@
 
 namespace robot_meta_task
 {
+void TaskResources::connect_controller_switcher(const std::shared_ptr<robot_common::ControllerSwitcher>& switcher)
+{
+  switcher_ = switcher;
+}
+
+robot_common::ControllerSwitchResult TaskResources::switch_controllers(
+    const robot_common::ControllerSwitchRequest& request)
+{
+  if(auto switcher = switcher_.lock())
+  {
+    return switcher->switch_controllers(request);
+  }
+  return { 0, robot_common::ControllerSwitchStatus::kFailed, "Controller switcher is not connected" };
+}
+
+std::optional<robot_common::ControllerSwitchResult> TaskResources::switch_result(std::uint64_t request_id) const
+{
+  if(auto switcher = switcher_.lock())
+  {
+    return switcher->switch_result(request_id);
+  }
+  return std::nullopt;
+}
+
 void TaskResources::connect_robot_state(std::shared_ptr<robot_common::RobotStateReader> reader)
 {
   state_ = reader ? reader->make_state() : robot_common::RobotState{};

@@ -27,11 +27,11 @@ namespace robot_controller_manager
 class MotionTargetBuffer;
 class RobotStateBuffer;
 
-class RobotControllerManager
+class RobotControllerManager : public robot_common::ControllerSwitcher
 {
 public:
   RobotControllerManager();
-  ~RobotControllerManager();
+  ~RobotControllerManager() override;
 
   RobotControllerManager(const RobotControllerManager&) = delete;
   RobotControllerManager& operator=(const RobotControllerManager&) = delete;
@@ -44,9 +44,9 @@ public:
   void stop();
 
   // Task thread only. Submission never waits for a control cycle. Rejection returns ID zero.
-  [[nodiscard]] ControllerSwitchResult switch_controllers(const ControllerSwitchRequest& request);
+  [[nodiscard]] ControllerSwitchResult switch_controllers(const ControllerSwitchRequest& request) override;
   // The latest accepted ID stays queryable until the next successful submission.
-  [[nodiscard]] std::optional<ControllerSwitchResult> switch_result(std::uint64_t request_id) const;
+  [[nodiscard]] std::optional<ControllerSwitchResult> switch_result(std::uint64_t request_id) const override;
 
   // Obtain on the host thread after start(). Each restart creates fresh channels for one task thread.
   std::shared_ptr<robot_common::MotionTargetPublisher> motion_targets() const;
