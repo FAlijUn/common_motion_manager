@@ -189,6 +189,18 @@ bool RobotControllerManager::build_switch_order(const ControllerSwitchRequest& r
   }
   // Retained controllers are already in dependency order and win ties over all new nodes.
   plan.activate.assign(plan.next_active_controllers.begin() + retained, plan.next_active_controllers.end());
+  // Capture the actual loans before handing off the plan. Restoring ALL by querying available
+  // interfaces again could pick up references that were not present at the original activation.
+  plan.previous_active_controllers = active_controllers_;
+  plan.steps.reserve(plan.deactivate.size() + plan.activate.size());
+  const auto append_steps = [&](const auto& controllers, bool activate) {
+    for(auto* info : controllers)
+    {
+      plan.steps.push_back({ info, activate, { info->command_interfaces, info->state_interfaces }, std::nullopt });
+    }
+  };
+  append_steps(plan.deactivate, false);
+  append_steps(plan.activate, true);
   return true;
 }
 }  // namespace robot_controller_manager

@@ -74,12 +74,29 @@ private:
     std::atomic<std::thread::id> owner{};
   };
 
+  struct InterfaceNames
+  {
+    std::vector<std::string> commands;
+    std::vector<std::string> states;
+  };
+
+  struct SwitchStep
+  {
+    ControllerInfo* info;
+    bool activate;
+    InterfaceNames original;
+    // Runtime requests freeze the validated selection, including an empty ALL expansion.
+    std::optional<InterfaceNames> requested;
+  };
+
   // Non-owning pointers into controllers_. A plan is valid only for the current startup.
   struct ControllerSwitchPlan
   {
     std::vector<ControllerInfo*> activate;
     std::vector<ControllerInfo*> deactivate;
     std::vector<ControllerInfo*> next_active_controllers;
+    std::vector<ControllerInfo*> previous_active_controllers;
+    std::vector<SwitchStep> steps;
     // Read once for both dependency ordering and the resource conflict check.
     std::map<const ControllerInfo*, controller_interface::InterfaceConfiguration> command_configs;
   };
@@ -91,7 +108,9 @@ private:
     kPending,
     kExecuting,
     kSucceeded,
-    kFailed,
+    kActivationFailed,
+    kDeactivationFailed,
+    kRollbackFailed,
     kStopped
   };
   static_assert(std::atomic<SwitchState>::is_always_lock_free);
@@ -122,7 +141,7 @@ private:
   bool activate_hardware();
   bool configure_controllers();
   void connect_motion_targets();
-  bool activate_controller(ControllerInfo& info);
+  bool activate_controller(ControllerInfo& info, InterfaceNames* requested = nullptr);
   bool activate_assigned_controller(ControllerInfo& info, bool keep_loans_on_failure);
   bool deactivate_controller(ControllerInfo& info);
   // Resolve provider/consumer order before running any lifecycle callbacks.
@@ -131,7 +150,8 @@ private:
   bool validate_switch_request(const ControllerSwitchRequest& request, std::string& error) const;
   bool build_switch_order(const ControllerSwitchRequest& request, ControllerSwitchPlan& plan, std::string& error);
   bool prepare_switch_plan(const ControllerSwitchRequest& request, ControllerSwitchPlan& plan, std::string& error);
-  bool validate_switch_interfaces(const ControllerSwitchPlan& plan, std::string& error) const;
+  bool validate_switch_interfaces(ControllerSwitchPlan& plan, std::string& error) const;
+  SwitchState execute_switch_plan(ControllerSwitchPlan& plan);
   void process_switch_request() noexcept;
   bool set_controllers_active(const std::vector<std::string>& names, bool active);
   bool register_reference_interfaces(ControllerInfo& info);

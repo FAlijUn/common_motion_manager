@@ -1060,13 +1060,6 @@ TEST_F(ControlLoopTest, ValidatesSwitchNamesOnSubmissionWithoutChangingTheActive
   reject({ {}, { "writer", "writer" } }, "Duplicate controller 'writer' in deactivate");
   reject({ { "standby", "writer" }, { "writer" } }, "'writer' appears in both");
   reject({ { "standby" }, {} }, "drive/position");
-  const auto accepted = manager.switch_controllers({ { "standby" }, { "writer" } });
-  ASSERT_NE(accepted.request_id, 0u);
-  EXPECT_EQ(accepted.status, ControllerSwitchStatus::kPending);
-  const auto result = wait_for_switch(accepted.request_id);
-  ASSERT_TRUE(result);
-  EXPECT_EQ(result->status, ControllerSwitchStatus::kFailed);
-  EXPECT_EQ(result->message, "Runtime controller switching is not enabled");
 
   EXPECT_EQ(active_controllers(), std::vector<std::string>{ "writer" });
   EXPECT_TRUE(resources().command_interface_is_claimed("drive/position"));
@@ -1104,10 +1097,175 @@ TEST_F(ControlLoopTest, SwitchSlotRejectsOverwriteAndRetainsOnlyTheLastAcceptedR
   const auto second = manager.switch_controllers({ { "standby" }, { "writer" } });
   ASSERT_GT(second.request_id, first.request_id);
   EXPECT_FALSE(manager.switch_result(first.request_id));
-  const auto failed = wait_for_switch(second.request_id);
-  ASSERT_TRUE(failed);
-  EXPECT_EQ(failed->status, ControllerSwitchStatus::kFailed);
-  EXPECT_EQ(active_controllers(), std::vector<std::string>{ "writer" });
+  const auto switched = wait_for_switch(second.request_id);
+  ASSERT_TRUE(switched);
+  EXPECT_EQ(switched->status, ControllerSwitchStatus::kSucceeded);
+  EXPECT_EQ(active_controllers(), std::vector<std::string>{ "standby" });
+  EXPECT_FALSE(info("writer").has_assigned_interfaces());
+  EXPECT_TRUE(info("standby").has_assigned_interfaces());
+}
+
+TEST_F(ControlLoopTest, RuntimeSwitchUpdatesNewChainInTheHandoffCycleWithoutResolvingInterfacesAgain)
+{
+  auto& drive = add_hardware("drive");
+  auto& motor = add_probe("motor");
+  auto& old = add_probe("old");
+  auto& arm = add_probe("arm");
+  auto& planner = add_probe("planner");
+  motor.commands = { controller_interface::interface_configuration_type::INDIVIDUAL, { "drive/position" } };
+  old.commands = { controller_interface::interface_configuration_type::INDIVIDUAL, { "motor/target" } };
+  arm.commands = old.commands;
+  planner.commands = { controller_interface::interface_configuration_type::INDIVIDUAL, { "arm/target" } };
+  select_on_start({ "motor", "old" });
+  pause_first_update(old);
+  motor.on_update = [&](const auto&, const auto&) {
+    motor.write_command(motor.reference() + 1.0);
+    if(drive.reads.size() == 2)
+    {
+      update_entered.release();
+    }
+    return controller_interface::return_type::OK;
+  };
+  arm.on_update = [&](const auto&, const auto&) {
+    arm.write_command(arm.reference() * 2.0);
+    return controller_interface::return_type::OK;
+  };
+  planner.on_update = [&](const auto&, const auto&) {
+    planner.write_command(3.0);
+    return controller_interface::return_type::OK;
+  };
+  ASSERT_TRUE(manager.start());
+  ASSERT_TRUE(update_entered.try_acquire_for(std::chrono::seconds(2)));
+  int lookups = 0;
+  arm.on_command_configuration = [&] { ++lookups; };
+  const auto request = manager.switch_controllers({ { "planner", "arm" }, { "old" } });
+  resume_update.release();
+  ASSERT_NE(request.request_id, 0u) << request.message;
+  ASSERT_TRUE(update_entered.try_acquire_for(std::chrono::seconds(2)));
+  const auto result = manager.switch_result(request.request_id);
+  manager.stop();
+  ASSERT_TRUE(result);
+  EXPECT_EQ(result->status, ControllerSwitchStatus::kSucceeded);
+  EXPECT_EQ(lookups, 1);
+  ASSERT_GE(drive.written_positions.size(), 2u);
+  EXPECT_DOUBLE_EQ(drive.written_positions[1], 7.0);
+}
+
+TEST_F(ControlLoopTest, RuntimeSwitchRestoresOldChainAndOrderAfterPartialActivation)
+{
+  add_hardware("drive");
+  add_probe("motor");
+  auto& old = add_probe("old");
+  old.commands = { controller_interface::interface_configuration_type::INDIVIDUAL, { "motor/target" } };
+  add_probe("peer").commands = { controller_interface::interface_configuration_type::NONE };
+  auto& replacement = add_probe("replacement");
+  replacement.commands = { controller_interface::interface_configuration_type::INDIVIDUAL, { "drive/position" } };
+  auto& failing = add_probe("failing");
+  failing.commands = { controller_interface::interface_configuration_type::INDIVIDUAL, { "replacement/target" } };
+  failing.get_node()->register_on_activate(
+      [](const rclcpp_lifecycle::State&) { return controller_interface::CallbackReturn::FAILURE; });
+  const std::vector<std::string> original{ "motor", "old", "peer" };
+  select_on_start(original);
+  ASSERT_TRUE(manager.start());
+  const auto loans = info("motor").command_interfaces;
+  const auto request = manager.switch_controllers({ { "failing", "replacement" }, { "motor", "old" } });
+  ASSERT_NE(request.request_id, 0u) << request.message;
+  const auto result = wait_for_switch(request.request_id);
+  ASSERT_TRUE(result);
+  EXPECT_EQ(result->status, ControllerSwitchStatus::kFailed);
+  EXPECT_NE(result->message.find("activation failed"), std::string::npos);
+  EXPECT_TRUE(manager.running());
+  EXPECT_EQ(active_controllers(), original);
+  EXPECT_EQ(info("motor").command_interfaces, loans);
+  EXPECT_TRUE(resources().command_interface_is_claimed("motor/target"));
+  EXPECT_FALSE(resources().command_interface_is_available("replacement/target"));
+  EXPECT_FALSE(info("replacement").has_assigned_interfaces());
+  EXPECT_FALSE(info("failing").has_assigned_interfaces());
+
+  const auto retry = manager.switch_controllers({ { "replacement" }, { "motor", "old" } });
+  ASSERT_NE(retry.request_id, 0u) << retry.message;
+  const auto done = wait_for_switch(retry.request_id);
+  ASSERT_TRUE(done);
+  EXPECT_EQ(done->status, ControllerSwitchStatus::kSucceeded);
+  EXPECT_EQ(active_controllers(), (std::vector<std::string>{ "peer", "replacement" }));
+}
+
+TEST_F(ControlLoopTest, RuntimeSwitchReturnsPartialLoansWhenAnExternalClaimWinsAfterValidation)
+{
+  add_hardware("drive");
+  auto& old = add_probe("old");
+  old.commands = { controller_interface::interface_configuration_type::INDIVIDUAL, { "drive/position" } };
+  pause_first_update(old);
+  add_probe("replacement").commands = { controller_interface::interface_configuration_type::INDIVIDUAL,
+                                        { "drive/position", "drive/velocity" } };
+  select_on_start({ "old" });
+  ASSERT_TRUE(manager.start());
+  ASSERT_TRUE(update_entered.try_acquire_for(std::chrono::seconds(2)));
+  const auto request = manager.switch_controllers({ { "replacement" }, { "old" } });
+  auto external = resources().claim_command_interface("drive/velocity");
+  resume_update.release();
+  ASSERT_NE(request.request_id, 0u) << request.message;
+  const auto result = wait_for_switch(request.request_id);
+  ASSERT_TRUE(result);
+  EXPECT_EQ(result->status, ControllerSwitchStatus::kFailed);
+  EXPECT_TRUE(manager.running());
+  EXPECT_EQ(active_controllers(), std::vector<std::string>{ "old" });
+  EXPECT_EQ(info("old").command_interfaces, std::vector<std::string>{ "drive/position" });
+  EXPECT_FALSE(info("replacement").has_assigned_interfaces());
+  EXPECT_TRUE(resources().command_interface_is_claimed("drive/velocity"));
+  EXPECT_TRUE(resources().command_interface_is_claimed("drive/position"));
+}
+
+TEST_F(ControlLoopTest, RuntimeSwitchRestoresConsumerWhenProviderRejectsDeactivation)
+{
+  add_hardware("drive");
+  auto& motor = add_probe("motor");
+  motor.get_node()->register_on_deactivate([first = true](const rclcpp_lifecycle::State&) mutable {
+    if(first)
+    {
+      first = false;
+      return controller_interface::CallbackReturn::FAILURE;
+    }
+    return controller_interface::CallbackReturn::SUCCESS;
+  });
+  add_probe("arm").commands = { controller_interface::interface_configuration_type::INDIVIDUAL, { "motor/target" } };
+  select_on_start({ "motor", "arm" });
+  ASSERT_TRUE(manager.start());
+  const auto request = manager.switch_controllers({ {}, { "motor", "arm" } });
+  ASSERT_NE(request.request_id, 0u) << request.message;
+  const auto result = wait_for_switch(request.request_id);
+  ASSERT_TRUE(result);
+  EXPECT_EQ(result->status, ControllerSwitchStatus::kFailed);
+  EXPECT_NE(result->message.find("deactivation failed"), std::string::npos);
+  EXPECT_EQ(active_controllers(), (std::vector<std::string>{ "motor", "arm" }));
+  EXPECT_TRUE(resources().command_interface_is_claimed("motor/target"));
+  EXPECT_TRUE(manager.running());
+}
+
+TEST_F(ControlLoopTest, RuntimeSwitchStopsBeforeWriteIfPreviousWriterCannotBeRestored)
+{
+  auto& drive = add_hardware("drive");
+  auto& writer = add_probe("writer");
+  pause_first_update(writer);
+  auto& replacement = add_probe("replacement");
+  const auto reject = [](const rclcpp_lifecycle::State&) { return controller_interface::CallbackReturn::FAILURE; };
+  replacement.get_node()->register_on_activate(reject);
+  select_on_start({ "writer" });
+  ASSERT_TRUE(manager.start());
+  ASSERT_TRUE(update_entered.try_acquire_for(std::chrono::seconds(2)));
+  writer.get_node()->register_on_activate(reject);
+  const auto request = manager.switch_controllers({ { "replacement" }, { "writer" } });
+  resume_update.release();
+  ASSERT_NE(request.request_id, 0u) << request.message;
+  const auto result = wait_for_switch(request.request_id);
+  manager.stop();
+  ASSERT_TRUE(result);
+  EXPECT_EQ(result->status, ControllerSwitchStatus::kFailed);
+  EXPECT_NE(result->message.find("stopping"), std::string::npos);
+  EXPECT_EQ(drive.reads.size(), 2u);
+  EXPECT_EQ(drive.writes.size(), 1u);
+  EXPECT_TRUE(active_controllers().empty());
+  check_claims(false);
 }
 
 TEST_F(ControlLoopTest, HardwareFaultWaitsForSwitchPreparationBeforeTearingDownControllers)
@@ -1283,9 +1441,22 @@ TEST_F(ControlLoopTest, G1SwitchCannotTakeWaistFromAnActivePassThrough)
   ASSERT_NE(handoff.request_id, 0u);
   const auto result = wait_for_switch(handoff.request_id);
   ASSERT_TRUE(result);
-  EXPECT_EQ(result->status, ControllerSwitchStatus::kFailed);
-  EXPECT_EQ(result->message, "Runtime controller switching is not enabled");
+  EXPECT_EQ(result->status, ControllerSwitchStatus::kSucceeded);
+  EXPECT_EQ(info("hold").command_interfaces, std::vector<std::string>{ key });
+  EXPECT_FALSE(info(lower).has_assigned_interfaces());
+  EXPECT_EQ(controller(lower).get_state().id(), lifecycle_msgs::msg::State::PRIMARY_STATE_INACTIVE);
   EXPECT_TRUE(resources().command_interface_is_claimed(key));
+  EXPECT_FALSE(resources().command_interface_is_claimed("waist_controller/waist_yaw_joint/velocity"));
+  EXPECT_EQ(controller("upper_body_passthrough_controller").get_state().id(),
+            lifecycle_msgs::msg::State::PRIMARY_STATE_ACTIVE);
+
+  const auto back = manager.switch_controllers({ { lower }, { "hold" } });
+  ASSERT_NE(back.request_id, 0u) << back.message;
+  const auto resumed = wait_for_switch(back.request_id);
+  ASSERT_TRUE(resumed);
+  EXPECT_EQ(resumed->status, ControllerSwitchStatus::kSucceeded);
+  EXPECT_TRUE(resources().command_interface_is_claimed(key));
+  EXPECT_TRUE(resources().command_interface_is_claimed("waist_controller/waist_yaw_joint/velocity"));
   EXPECT_FALSE(info("hold").has_assigned_interfaces());
   EXPECT_EQ(controller(lower).get_state().id(), lifecycle_msgs::msg::State::PRIMARY_STATE_ACTIVE);
 }
