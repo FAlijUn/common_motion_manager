@@ -333,6 +333,7 @@ TEST_F(MujocoHardware, SuspendsDuringPassiveStartupAndPreservesHeightAcrossReact
   config.power_on_delay = 0.8;
   auto& support = config.virtual_support;
   support.enabled = true;
+  support.initial_lift_height = 0.08;
   support.max_lift_speed = 0.2;
   support.max_force = 800.0;
   support.max_torque = 120.0;
@@ -342,25 +343,21 @@ TEST_F(MujocoHardware, SuspendsDuringPassiveStartupAndPreservesHeightAcrossReact
   const auto& params = systems.front().hardware_parameters;
   EXPECT_EQ(params.at("virtual_support.enabled"), "true");
   EXPECT_EQ(params.at("virtual_support.body"), "pelvis");
+  EXPECT_DOUBLE_EQ(std::stod(params.at("virtual_support.initial_lift_height")), support.initial_lift_height);
   EXPECT_DOUBLE_EQ(std::stod(params.at("virtual_support.max_force")), 800.0);
   EXPECT_DOUBLE_EQ(std::stod(params.at("virtual_support.max_torque")), 120.0);
 
   robot_motion_hardware::MujocoHardware hardware;
   ASSERT_EQ(hardware.on_init(systems.front()), hw::CallbackReturn::SUCCESS);
-  SupportClient client;
   const rclcpp_lifecycle::State previous;
   ASSERT_EQ(hardware.on_configure(previous), hw::CallbackReturn::SUCCESS);
-  ASSERT_FALSE(client.move(0.08));  // A fresh scene starts detached.
-  ASSERT_TRUE(client.trigger("/mujoco/support/enable"));
-  ASSERT_TRUE(client.move(0.08));
-  ASSERT_TRUE(client.trigger("/mujoco/resume"));
   ASSERT_EQ(hardware.on_activate(previous), hw::CallbackReturn::SUCCESS);
   ASSERT_EQ(hardware.on_deactivate(previous), hw::CallbackReturn::SUCCESS);
   const auto* frame = hardware.try_acquire_mujoco_state();
   ASSERT_NE(frame, nullptr);
   ASSERT_GE(frame->time, config.power_on_delay);
   ASSERT_EQ(frame->qpos.size(), 36u);
-  EXPECT_NEAR(frame->qpos[2], 0.08, 0.01);
+  EXPECT_NEAR(frame->qpos[2], support.initial_lift_height, 0.01);
   const double time = frame->time;
 
   ASSERT_EQ(hardware.on_activate(previous), hw::CallbackReturn::SUCCESS);
@@ -369,18 +366,14 @@ TEST_F(MujocoHardware, SuspendsDuringPassiveStartupAndPreservesHeightAcrossReact
   frame = hardware.try_acquire_mujoco_state();
   ASSERT_NE(frame, nullptr);
   EXPECT_GT(frame->time, time);
-  EXPECT_NEAR(frame->qpos[2], 0.08, 0.01);
+  EXPECT_NEAR(frame->qpos[2], support.initial_lift_height, 0.01);
   ASSERT_EQ(hardware.on_cleanup(previous), hw::CallbackReturn::SUCCESS);
   ASSERT_EQ(hardware.on_configure(previous), hw::CallbackReturn::SUCCESS);
-  ASSERT_FALSE(client.move(0.08));  // A fresh scene starts detached.
-  ASSERT_TRUE(client.trigger("/mujoco/support/enable"));
-  ASSERT_TRUE(client.move(0.08));
-  ASSERT_TRUE(client.trigger("/mujoco/resume"));
   ASSERT_EQ(hardware.on_activate(previous), hw::CallbackReturn::SUCCESS);
   ASSERT_EQ(hardware.on_deactivate(previous), hw::CallbackReturn::SUCCESS);
   frame = hardware.try_acquire_mujoco_state();
   ASSERT_NE(frame, nullptr);
-  EXPECT_NEAR(frame->qpos[2], 0.08, 0.01);
+  EXPECT_NEAR(frame->qpos[2], support.initial_lift_height, 0.01);
 }
 
 TEST_F(MujocoHardware, ControlsSupportWithoutAViewerOrJointCommands)
@@ -397,24 +390,11 @@ TEST_F(MujocoHardware, ControlsSupportWithoutAViewerOrJointCommands)
   ASSERT_EQ(hardware.on_init(systems.front()), hw::CallbackReturn::SUCCESS);
   const rclcpp_lifecycle::State previous;
   ASSERT_EQ(hardware.on_configure(previous), hw::CallbackReturn::SUCCESS);
-  SupportClient client;
-  EXPECT_FALSE(client.move(0.12));
-  ASSERT_TRUE(client.trigger("/mujoco/support/enable"));
-  ASSERT_TRUE(client.move(0.12));
-  EXPECT_FALSE(client.move(std::numeric_limits<double>::quiet_NaN()));
-  std::this_thread::sleep_for(100ms);
-  ASSERT_EQ(hardware.on_cleanup(previous), hw::CallbackReturn::SUCCESS);
-  const auto* paused = hardware.try_acquire_mujoco_state();
-  ASSERT_NE(paused, nullptr);
-  EXPECT_DOUBLE_EQ(paused->time, 0.0);
-  EXPECT_NEAR(paused->qpos.at(2), 0.0, 1e-6);
-
-  ASSERT_EQ(hardware.on_configure(previous), hw::CallbackReturn::SUCCESS);
-  ASSERT_TRUE(client.trigger("/mujoco/support/enable"));
-  ASSERT_TRUE(client.move(0.12));
-  ASSERT_TRUE(client.trigger("/mujoco/support/enable"));  // Preserve the target.
-  ASSERT_TRUE(client.trigger("/mujoco/resume"));
   ASSERT_EQ(hardware.on_activate(previous), hw::CallbackReturn::SUCCESS);
+  SupportClient client;
+  ASSERT_TRUE(client.move(0.12));  // Already attached at startup.
+  ASSERT_TRUE(client.trigger("/mujoco/support/enable"));  // Preserve the target.
+  EXPECT_FALSE(client.move(std::numeric_limits<double>::quiet_NaN()));
   std::this_thread::sleep_for(1s);
   ASSERT_EQ(hardware.on_deactivate(previous), hw::CallbackReturn::SUCCESS);
   const auto* frame = hardware.try_acquire_mujoco_state();

@@ -2,9 +2,8 @@
 #include <home/home.hpp>
 
 #include <gtest/gtest.h>
-#include <rclcpp/rclcpp.hpp>
-#include <robot_mujoco_interfaces/srv/move_support.hpp>
-#include <std_srvs/srv/trigger.hpp>
+#include <rclcpp/rate.hpp>
+#include <rclcpp/utilities.hpp>
 
 #include <chrono>
 #include <map>
@@ -25,27 +24,6 @@ protected:
     rclcpp::shutdown();
   }
 
-  static bool start_suspended_scene()
-  {
-    const auto node = std::make_shared<rclcpp::Node>("home_scene_test");
-    const auto call = [&](const auto& client, const auto& request) {
-      if(!client->wait_for_service(std::chrono::seconds(5)))
-      {
-        return false;
-      }
-      auto future = client->async_send_request(request);
-      return rclcpp::spin_until_future_complete(node, future, std::chrono::seconds(2)) ==
-                 rclcpp::FutureReturnCode::SUCCESS &&
-             future.get()->success;
-    };
-    const auto trigger = std::make_shared<std_srvs::srv::Trigger::Request>();
-    auto target = std::make_shared<robot_mujoco_interfaces::srv::MoveSupport::Request>();
-    target->height = 0.15;
-    return call(node->create_client<std_srvs::srv::Trigger>("/mujoco/support/enable"), trigger) &&
-           call(node->create_client<robot_mujoco_interfaces::srv::MoveSupport>("/mujoco/support/move"), target) &&
-           call(node->create_client<std_srvs::srv::Trigger>("/mujoco/resume"), trigger);
-  }
-
   void run_home(const std::string& tool, bool arms_only, bool suspended = false)
   {
     robot_config::RobotConfig config{ "curobo", "unitree_g1", tool, robot_config::BaseType::kFixed };
@@ -59,22 +37,12 @@ protected:
     {
       config.base_type = robot_config::BaseType::kFloating;
       config.hardware.virtual_support.enabled = true;
+      config.hardware.virtual_support.initial_lift_height = 0.15;
     }
     const auto model = robot_model_interface::RobotModelFactory::create(config);
     const auto pose = robot_meta_task::load_home_pose(model->urdf_model());
     robot_controller_manager::RobotControllerManager manager;
     ASSERT_TRUE(manager.initialize(config, *model));
-    std::jthread scene;
-    if(suspended)
-    {
-      scene = std::jthread([] {
-        if(!start_suspended_scene())
-        {
-          ADD_FAILURE() << "Failed to start the suspended scene";
-          rclcpp::shutdown();  // Unblock activation on a service failure.
-        }
-      });
-    }
     ASSERT_TRUE(manager.start());
 
     robot_meta_task::TaskResources resources;

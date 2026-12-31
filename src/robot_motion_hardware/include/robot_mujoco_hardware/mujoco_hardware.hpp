@@ -98,7 +98,7 @@ private:
   // The support borrows the scene and must be destroyed first.
   std::unique_ptr<VirtualSupport> virtual_support_;
   std::unique_ptr<MujocoSimulationInterface> simulation_interface_;
-  bool paused_{};  // Owned by the physics thread until it joins.
+  double initial_lift_height_{};
   int physics_substeps_{ 1 };
   std::vector<Joint> joints_;
   std::vector<double> hold_acceleration_;

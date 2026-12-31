@@ -10,12 +10,11 @@ Common Motion Manager 用于在 MuJoCo 中模拟机器人执行业务任务的�
 
 ```mermaid
 sequenceDiagram
-    participant S as 场景脚本
     participant H as MuJoCo 硬件插件
     participant B as 业务程序
     participant T as 任务服务与行为树
     participant C as 关节控制器
-    S->>H: 挂接吊架、设置高度、恢复仿真
+    H->>H: 按配置自动挂接吊架并提升机器人
     Note over H,C: 硬件上电并完成激活后，控制器和任务服务依次启动
     B->>T: 提交 home 目标
     alt 任务忙碌或任务名未知
@@ -34,7 +33,7 @@ sequenceDiagram
     end
 ```
 
-**场景准备**决定机器人从什么状态开始。默认配置下，仿真先停在零时刻。[场景脚本](../src/robot_motion_mujoco/scripts/setup_support)通过服务挂接吊架，将浮动基座的目标高度设为世界坐标 Z = 0.15 m，再恢复物理步进。仿真运行 2 秒后关节上电保持，控制器启动后任务服务才可用。调整初始高度时只需修改启动参数。
+**仿真准备**由 [MujocoHardware](../src/robot_motion_hardware/README.md#虚拟吊架-virtualsupport) 在启动时自动完成。默认配置下，吊架挂接到 G1 的骨盆，将浮动基座从复位位置提升 0.15 m。仿真运行 2 秒后关节上电保持，控制器启动后任务服务才可用。业务客户端只需提交 Home，无需操作吊架。
 
 **业务任务**决定机器人要完成什么动作。[Home 行为树](../src/robot_motion_manager/robot_meta_task/xml/home/home.xml)先让双腿和腰部回位，双臂保持起始姿态。下半身稳定后，双臂和已装配的灵巧手开始回位，下半身继续保持目标。任务本身不操作吊架。
 
@@ -44,10 +43,10 @@ sequenceDiagram
 
 先按[快速开始](../README.md#快速开始)完成编译。每个终端都从工作区根目录执行 `source install/setup.bash`。
 
-**终端 A** 启动任务服务和悬空场景。若要观察启动时的提升过程，可提前在独立终端运行 `ros2 run robot_motion_mujoco mujoco_viewer`。
+**终端 A** 启动任务节点。MuJoCo 硬件插件会自动准备悬空场景。若要观察启动时的提升过程，可提前在独立终端运行 `ros2 run robot_motion_mujoco mujoco_viewer`。
 
 ```bash
-ros2 launch robot_motion_mujoco suspended.launch.py height:=0.15
+ros2 run robot_task_manager robot_task_manager_node
 ```
 
 **终端 B** 充当业务客户端，提交一次全身回位任务。
@@ -85,13 +84,13 @@ ros2 action send_goal /robot_task_manager/execute_task \
   "{task_name: home, parameters: '{\"groups\":[\"unknown_group\"]}'}" --feedback
 ```
 
-建议每次验证都记录场景高度、机器人配置、任务参数、最后阶段、耗时、终态和错误码。比较不同参数时，先重启场景以恢复相同的初始姿态，避免上一次回位改变下一次运行的起点。
+建议每次验证都记录启动提升距离、机器人配置、任务参数、最后阶段、耗时、终态和错误码。比较不同参数时，先重启场景以恢复相同的初始姿态，避免上一次回位改变下一次运行的起点。
 
 ## 扩展业务场景
 
 | 希望调整的内容 | 修改入口 |
 | --- | --- |
-| 初始高度、吊架挂接时机等仿真条件 | [场景启动文件](../src/robot_motion_mujoco/launch/suspended.launch.py)与[吊架服务](../src/robot_motion_hardware/README.md#虚拟吊架-virtualsupport) |
+| 启动提升距离、升降速度等仿真条件 | [硬件配置](../src/robot_config/config/robot_config.yaml)与[吊架服务](../src/robot_motion_hardware/README.md#虚拟吊架-virtualsupport) |
 | 回位阶段顺序、目标姿态和到位条件 | [Home 行为树](../src/robot_motion_manager/robot_meta_task/xml/home/home.xml)与[任务配置](../src/robot_motion_manager/robot_meta_task/config/unitree_g1/home.yaml) |
 | 新增可调用的任务 | 在 [robot_meta_task](../src/robot_motion_manager/robot_meta_task/README.md) 中实现行为树和创建函数，通过 [TaskFactory](../src/robot_motion_manager/robot_meta_task/include/robot_meta_task/task_factory.hpp) 注册，再在[任务管理器初始化](../src/robot_motion_manager/robot_task_manager/src/robot_task_manager.cpp)时加载 |
 | 业务系统何时发起任务、失败后是否重试 | 在业务客户端处理目标接收、反馈、取消与结果，参考[任务服务说明](../src/robot_motion_manager/robot_task_manager/README.md) |

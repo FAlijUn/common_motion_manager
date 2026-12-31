@@ -4,16 +4,16 @@
 
 ## 在 G1 仿真中运行
 
-下面的命令假设仓库根目录挂载到容器内的 `/workspace`。服务端直接读取已安装的 [robot_config.yaml](../../robot_config/config/robot_config.yaml)。G1 默认使用浮动基座和虚拟吊架，通过场景启动脚本挂接吊架、设定 0.15 m 的目标高度并恢复仿真。单独启动任务节点会等待[场景准备服务](../../robot_motion_hardware/README.md#虚拟吊架-virtualsupport)，完成上电后才接受任务。使用固定基座时请关闭 `hardware.virtual_support.enabled`。Home 需要外部支撑，不负责平衡控制、操作吊架或持续保持姿态。
+下面的命令假设仓库根目录挂载到容器内的 `/workspace`。服务端直接读取已安装的 [robot_config.yaml](../../robot_config/config/robot_config.yaml)。G1 默认使用浮动基座和虚拟吊架，启动时自动提升 15 cm，并在上电后接受任务。使用固定基座时请关闭 `hardware.virtual_support.enabled`。Home 需要外部支撑，不负责平衡控制、操作吊架或持续保持姿态。
 
 在第一个终端编译并启动服务端。
 
 ```bash
 cd /workspace
 source /opt/ros/humble/setup.bash
-colcon build --packages-up-to robot_motion_mujoco --cmake-args -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=ON
+colcon build --packages-up-to robot_task_manager --cmake-args -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=ON
 source install/setup.bash
-ros2 launch robot_motion_mujoco suspended.launch.py
+ros2 run robot_task_manager robot_task_manager_node
 ```
 
 在第二个终端提交任务。

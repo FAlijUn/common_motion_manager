@@ -118,6 +118,11 @@ void MujocoHardware::initialize_virtual_support(const hardware_interface::Hardwa
     const auto it = params.find(key);
     return it == params.end() ? fallback : parse_number(it->second, fallback);
   };
+  initial_lift_height_ = number("virtual_support.initial_lift_height", 0.0);
+  if(initial_lift_height_ < 0.0)
+  {
+    throw_config_error("virtual_support.initial_lift_height must be nonnegative");
+  }
   config.max_lift_speed = number("virtual_support.max_lift_speed", config.max_lift_speed);
   config.max_force = number("virtual_support.max_force", config.max_force);
   config.max_torque = number("virtual_support.max_torque", config.max_torque);
@@ -126,7 +131,8 @@ void MujocoHardware::initialize_virtual_support(const hardware_interface::Hardwa
   physics_substeps_ = 8;
   scene_->set_timestep(scene_->model().opt.timestep / physics_substeps_);
   virtual_support_ = std::make_unique<VirtualSupport>(*scene_, config);
-  RCLCPP_INFO(logger_, "Virtual support available on %s at up to %.3f m/s", config.body.c_str(), config.max_lift_speed);
+  RCLCPP_INFO(logger_, "Virtual support on %s: lift %.3f m at up to %.3f m/s", config.body.c_str(),
+              initial_lift_height_, config.max_lift_speed);
 }
 
 hardware_interface::CallbackReturn MujocoHardware::on_init(const hardware_interface::HardwareInfo& info)
@@ -241,10 +247,11 @@ hardware_interface::CallbackReturn MujocoHardware::on_configure(const rclcpp_lif
 {
   stop();
   scene_->reset();
-  paused_ = virtual_support_ != nullptr;
-  if(paused_)
+  if(virtual_support_ && (!virtual_support_->enable() ||
+                          !virtual_support_->set_target_height(virtual_support_->height() + initial_lift_height_)))
   {
-    RCLCPP_INFO(logger_, "MuJoCo paused. Set up the scene and call /mujoco/resume to start physics");
+    RCLCPP_ERROR(logger_, "Failed to attach virtual support at the reset pose");
+    return hardware_interface::CallbackReturn::ERROR;
   }
   failed_ = false;
   if(!publish_state())
@@ -252,7 +259,7 @@ hardware_interface::CallbackReturn MujocoHardware::on_configure(const rclcpp_lif
     return hardware_interface::CallbackReturn::ERROR;
   }
   receive_state();
-  if(paused_ || power_on_delay_ > 0.0)
+  if(power_on_delay_ > 0.0)
   {
     for(auto& joint : joints_)
     {
@@ -302,7 +309,7 @@ hardware_interface::CallbackReturn MujocoHardware::on_activate(const rclcpp_life
   }
   else
   {
-    // Immediate startup without support, or reactivation after a stop.
+    // Zero delay or reactivation after a stop. No other thread owns the scene.
     enter_hold();
     if(start_simulation() != hardware_interface::CallbackReturn::SUCCESS)
     {
@@ -452,26 +459,12 @@ void MujocoHardware::run(std::stop_token stop_token)
     rclcpp::WallRate rate(1.0 / (scene_->model().opt.timestep * physics_substeps_));
     while(!stop_token.stop_requested())
     {
-      if(!rclcpp::ok())
-      {
-        failed_ = true;
-        break;
-      }
-      if(simulation_interface_)
-      {
-        simulation_interface_->apply_pending(*virtual_support_, paused_);
-      }
-      if(paused_)
-      {
-        rate.sleep();
-        continue;
-      }
       const bool activating = activation_pending_ && scene_->data().time >= power_on_delay_;
       if(activating)
       {
         enter_hold();
       }
-      if(!step() || !publish_state())
+      if(!rclcpp::ok() || !step() || !publish_state())
       {
         failed_ = true;
         break;
@@ -542,6 +535,10 @@ void MujocoHardware::update_hold(const HardwareCommand& frame)
 
 bool MujocoHardware::step()
 {
+  if(simulation_interface_)
+  {
+    simulation_interface_->apply_pending(*virtual_support_);
+  }
   // Hold the last target, but recompute impedance using the current physics state every step.
   command_buffer_->try_acquire();
   const auto& frame = command_buffer_->read_buffer();

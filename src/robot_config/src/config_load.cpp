@@ -51,6 +51,14 @@ VirtualSupportSettings read_virtual_support(const YAML::Node& node, const std::s
         throw std::invalid_argument(context + ".body must name a body");
       }
     }
+    if(node["initial_lift_height"])
+    {
+      settings.initial_lift_height = node["initial_lift_height"].as<double>();
+      if(!std::isfinite(settings.initial_lift_height) || settings.initial_lift_height < 0.0)
+      {
+        throw std::invalid_argument(context + ".initial_lift_height must be finite and nonnegative");
+      }
+    }
     const auto read_limit = [&](const char* key, std::optional<double>& limit) {
       if(const auto value = node[key])
       {

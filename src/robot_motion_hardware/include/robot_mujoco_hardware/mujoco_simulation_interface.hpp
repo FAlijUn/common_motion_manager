@@ -17,7 +17,7 @@ public:
   MujocoSimulationInterface();
   ~MujocoSimulationInterface();
 
-  void apply_pending(VirtualSupport& support, bool& paused) noexcept;
+  void apply_pending(VirtualSupport& support) noexcept;
   // Call after the last physics step to unblock a service waiting for acknowledgement.
   void close() noexcept;
 
@@ -28,7 +28,6 @@ private:
     kEnable,
     kMove,
     kRelease,
-    kResume,
     kStopped
   };
 
@@ -45,7 +44,6 @@ private:
   rclcpp::ServiceBase::SharedPtr enable_;
   rclcpp::ServiceBase::SharedPtr move_;
   rclcpp::ServiceBase::SharedPtr release_;
-  rclcpp::ServiceBase::SharedPtr resume_;
   rclcpp::executors::SingleThreadedExecutor executor_;
   std::jthread thread_;
 };

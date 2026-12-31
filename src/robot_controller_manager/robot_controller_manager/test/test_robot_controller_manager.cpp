@@ -2,7 +2,6 @@
 
 #include <gtest/gtest.h>
 #include <rclcpp/rclcpp.hpp>
-#include <std_srvs/srv/trigger.hpp>
 #include <robot_config/config_load.hpp>
 
 #include <chrono>
@@ -140,16 +139,22 @@ TEST_F(ControllerManager, StartsWithOrWithoutRealtimePermissions)
   EXPECT_FALSE(manager.running());
 }
 
-TEST_F(ControllerManager, ShutdownInterruptsHardwareWaitingForSceneSetup)
+TEST_F(ControllerManager, ShutdownInterruptsPassivePowerOn)
 {
   config.base_type = robot_config::BaseType::kFloating;
   config.hardware.virtual_support.enabled = true;
+  config.hardware.power_on_delay = 5.0;
   model = robot_model_interface::RobotModelFactory::create(config);
   ASSERT_TRUE(manager.initialize(config, *model));
   auto observer = std::make_shared<rclcpp::Node>("scene_shutdown_test");
-  const auto resume = observer->create_client<std_srvs::srv::Trigger>("/mujoco/resume");
   std::jthread shutdown([&] {
-    EXPECT_TRUE(resume->wait_for_service(std::chrono::seconds(5)));
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(3);
+    while(!observer->get_service_names_and_types().contains("/mujoco/support/enable") &&
+          std::chrono::steady_clock::now() < deadline)
+    {
+      std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    }
+    EXPECT_TRUE(observer->get_service_names_and_types().contains("/mujoco/support/enable"));
     rclcpp::shutdown();
   });
   EXPECT_FALSE(manager.start());

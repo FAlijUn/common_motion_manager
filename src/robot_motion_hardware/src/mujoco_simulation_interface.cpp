@@ -40,12 +40,6 @@ MujocoSimulationInterface::MujocoSimulationInterface()
         response->success = submit(Operation::kRelease);
         response->message = response->success ? "Support released" : "Simulation stopped";
       });
-  resume_ = node_.create_service<std_srvs::srv::Trigger>(
-      "/mujoco/resume",
-      [this](std_srvs::srv::Trigger::Request::SharedPtr, std_srvs::srv::Trigger::Response::SharedPtr response) {
-        response->success = submit(Operation::kResume);
-        response->message = response->success ? "Simulation running" : "Simulation stopped";
-      });
   executor_.add_node(node_.get_node_base_interface());
   thread_ = std::jthread([this](std::stop_token token) { run(token); });
 }
@@ -86,7 +80,7 @@ bool MujocoSimulationInterface::submit(Operation operation, double height)
   return pending_.load() == Operation::kIdle && accepted_;
 }
 
-void MujocoSimulationInterface::apply_pending(VirtualSupport& support, bool& paused) noexcept
+void MujocoSimulationInterface::apply_pending(VirtualSupport& support) noexcept
 {
   switch(pending_.load())
   {
@@ -98,10 +92,6 @@ void MujocoSimulationInterface::apply_pending(VirtualSupport& support, bool& pau
       break;
     case Operation::kRelease:
       support.release();
-      accepted_ = true;
-      break;
-    case Operation::kResume:
-      paused = false;
       accepted_ = true;
       break;
     case Operation::kIdle:

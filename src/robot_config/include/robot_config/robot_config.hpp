@@ -45,6 +45,7 @@ struct VirtualSupportSettings
 {
   bool enabled{false};
   std::string body{"pelvis"};
+  double initial_lift_height{0.0};  // Relative to the reset pose, in metres.
   // Omitted limits use the physics component's defaults.
   std::optional<double> max_lift_speed;
   std::optional<double> max_force;
