@@ -675,7 +675,9 @@ TEST_F(MujocoHardware, HoldsOnActivationAndRecapturesAfterImpedanceControl)
   kp.set_value(60.0);
   kd.set_value(0.7);
   ASSERT_TRUE(hardware.write(start, period).ok);
-  ASSERT_TRUE(wait_for_state(hardware, [&] { return q.get_value() > 0.25 && std::abs(dq.get_value()) < 0.03; }));
+  ASSERT_TRUE(wait_for_state(hardware, [&] {
+    return hardware.write(start, period).ok && q.get_value() > 0.25 && std::abs(dq.get_value()) < 0.03;
+  }));
   EXPECT_NEAR(other.get_value(), 0.0, 0.01);
   const double captured = q.get_value();
   target.set_value(0.0);
@@ -702,6 +704,43 @@ TEST_F(MujocoHardware, HoldsOnActivationAndRecapturesAfterImpedanceControl)
   kd.set_value(0.7);
   ASSERT_TRUE(hardware.write(start, period).ok);
   ASSERT_TRUE(wait_for_state(hardware, [&] { return q.get_value() < 0.0; }));
+}
+
+TEST_F(MujocoHardware, HoldsMeasuredPoseWhenWritesStopAndResumesOnFreshCommands)
+{
+  const auto robot = RobotModelFactory::create({ "moveit", "unitree_g1", "none", BaseType::kFixed });
+  auto config = mujoco_config;
+  config.write_timeout = 0.04;
+  const auto xml = robot_motion_hardware::generate_hardware_description(*robot, config);
+  auto systems = hw::parse_control_resources_from_urdf(xml);
+  ASSERT_EQ(systems.size(), 1u);
+  auto& info = systems.front();
+  EXPECT_DOUBLE_EQ(std::stod(info.hardware_parameters.at("write_timeout")), 0.04);
+  info.hardware_parameters["write_timeout"] = "0";
+  robot_motion_hardware::MujocoHardware invalid;
+  EXPECT_EQ(invalid.on_init(info), hw::CallbackReturn::ERROR);
+
+  hw::ResourceManager hardware(xml, true, true);
+  auto q = hardware.claim_state_interface("left_elbow_joint/position");
+  auto dq = hardware.claim_state_interface("left_elbow_joint/velocity");
+  auto effort = hardware.claim_state_interface("left_elbow_joint/effort");
+  auto torque = hardware.claim_command_interface("left_elbow_joint/effort");
+  torque.set_value(0.25);
+  ASSERT_TRUE(hardware.write(start, period).ok);
+  ASSERT_TRUE(wait_for_state(hardware, [&] { return effort.get_value() == 0.25; }));
+  // No controller update, read or write is required for the bus thread to enter hold.
+  std::this_thread::sleep_for(450ms);
+  ASSERT_TRUE(hardware.read(start, period).ok);
+  EXPECT_NE(effort.get_value(), 0.25);
+  EXPECT_NEAR(dq.get_value(), 0.0, 0.01);
+  const double held = q.get_value();
+  EXPECT_GT(std::abs(held), 1e-4);
+  std::this_thread::sleep_for(100ms);
+  ASSERT_TRUE(hardware.read(start, period).ok);
+  EXPECT_NEAR(q.get_value(), held, 1e-3);
+  torque.set_value(-0.5);
+  ASSERT_TRUE(hardware.write(start, period).ok);
+  ASSERT_TRUE(wait_for_state(hardware, [&] { return effort.get_value() == -0.5; }));
 }
 
 TEST_F(MujocoHardware, PublishesWholeBatchesAndStopsOnlyTheRequestedJoint)

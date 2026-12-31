@@ -37,6 +37,10 @@ std::string generate_hardware_description(const robot_model_interface::RobotMode
     param->SetAttribute("name", name);
     param->SetText(value);
   };
+  if(config.write_timeout)
+  {
+    parameter("write_timeout", *config.write_timeout);
+  }
   if(config.power_on_delay != 0.0)
   {
     parameter("power_on_delay", config.power_on_delay);

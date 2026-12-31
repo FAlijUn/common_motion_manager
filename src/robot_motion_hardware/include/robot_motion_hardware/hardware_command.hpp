@@ -20,5 +20,10 @@ struct HardwareCommand
   std::uint64_t sequence{};
   std::chrono::steady_clock::time_point stamp{};  // Host time of command generation.
   std::vector<JointCommand> joints;
+
+  bool fresh(std::chrono::steady_clock::time_point now, std::chrono::duration<double> timeout) const noexcept
+  {
+    return sequence != 0 && now >= stamp && now - stamp < timeout;
+  }
 };
 }  // namespace robot_motion_hardware

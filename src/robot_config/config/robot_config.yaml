@@ -6,6 +6,7 @@ robot:
 
 hardware:
   plugin: robot_motion_hardware/MujocoHardware  # pluginlib 注册名
+  write_timeout: 0.1  # 单位秒。硬件线程连续未收到新的 write() 帧时，采集实测关节位置并保持。
   # IMU 安装坐标系，名称对应 URDF link。仅保留需要的项，省略或设为 [] 可禁用。
   imu_frames: [imu_in_pelvis, imu_in_torso]
   imu_rate: 200.0  # IMU 采样和发布频率，单位 Hz，与关节控制频率独立。

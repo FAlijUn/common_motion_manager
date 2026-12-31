@@ -1,6 +1,7 @@
 #include <robot_common/triple_buffer.hpp>
 #include <robot_motion_hardware/hardware_command.hpp>
 #include <robot_motion_hardware/hardware_state.hpp>
+#include <robot_motion_hardware/joint_hold.hpp>
 
 #include <gtest/gtest.h>
 
@@ -9,6 +10,69 @@
 
 namespace
 {
+TEST(HardwareFrames, OnlyPublishedCommandsBeforeTheWriteDeadlineAreFresh)
+{
+  robot_motion_hardware::HardwareCommand frame(1);
+  const auto now = std::chrono::steady_clock::now();
+  const auto timeout = std::chrono::milliseconds(100);
+  frame.stamp = now;
+  EXPECT_FALSE(frame.fresh(now, timeout));
+  frame.sequence = 1;
+  EXPECT_FALSE(frame.fresh(now - timeout, timeout));
+  EXPECT_TRUE(frame.fresh(now, timeout));
+  EXPECT_TRUE(frame.fresh(now + std::chrono::milliseconds(99), timeout));
+  EXPECT_FALSE(frame.fresh(now + timeout, timeout));
+}
+
+TEST(JointHold, CapturesMeasuredPositionOnceAndBuildsMotorCommandsWithDriverGains)
+{
+  robot_motion_hardware::JointHold hold;
+  const robot_motion_hardware::JointCommand motion{ 1.0, 0.5, 2.0, 10.0, 0.4 };
+  const robot_motion_hardware::JointCommand idle{};
+  hold.update(0.1, &motion);
+  EXPECT_EQ(hold.mode(), robot_motion_hardware::HardwareMode::kPassive);
+  EXPECT_FALSE(hold.hold_command(10.0, 0.4));
+  hold.activate(0.2);
+  hold.update(0.25, &idle);
+  EXPECT_DOUBLE_EQ(hold.position(), 0.2);
+  hold.update(0.3, &motion);
+  EXPECT_EQ(hold.mode(), robot_motion_hardware::HardwareMode::kControl);
+  EXPECT_FALSE(hold.hold_command(10.0, 0.4));
+  hold.update(0.7, &idle);
+  hold.update(0.8, &idle);
+  hold.update(0.9, nullptr);
+  const auto command = hold.hold_command(8.0, 0.3);
+  ASSERT_TRUE(command);
+  EXPECT_DOUBLE_EQ(command->position, 0.7);
+  EXPECT_DOUBLE_EQ(command->velocity, 0.0);
+  EXPECT_DOUBLE_EQ(command->effort, 0.0);
+  EXPECT_DOUBLE_EQ(command->kp, 8.0);
+  EXPECT_DOUBLE_EQ(command->kd, 0.3);
+  EXPECT_FALSE(hold.hold_command(0.0, 0.3));
+  EXPECT_FALSE(hold.hold_command(8.0, -0.1));
+  EXPECT_FALSE(hold.hold_command(std::numeric_limits<double>::infinity(), 0.3));
+  hold.deactivate();
+  hold.update(0.0, nullptr);
+  EXPECT_EQ(hold.mode(), robot_motion_hardware::HardwareMode::kPassive);
+}
+
+TEST(JointHold, DistinguishesZeroTorqueFromLostWritesAndAcceptsNewControl)
+{
+  robot_motion_hardware::JointHold hold;
+  hold.activate(0.0);
+  const robot_motion_hardware::JointCommand torque{ 0.0, 0.0, 1.0, 0.0, 0.0 };
+  const robot_motion_hardware::JointCommand zero{};
+  hold.update(0.1, &torque);
+  hold.update(0.2, &zero);
+  EXPECT_EQ(hold.mode(), robot_motion_hardware::HardwareMode::kControl);
+  hold.update(0.3, nullptr);
+  hold.update(0.4, nullptr);
+  EXPECT_EQ(hold.mode(), robot_motion_hardware::HardwareMode::kHold);
+  EXPECT_DOUBLE_EQ(hold.position(), 0.3);
+  hold.update(0.4, &torque);
+  EXPECT_EQ(hold.mode(), robot_motion_hardware::HardwareMode::kControl);
+}
+
 TEST(HardwareFrames, InitializesEachJointAndBothFrameHeaders)
 {
   for(const std::size_t count : { 1u, 29u, 43u })

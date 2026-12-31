@@ -3,11 +3,13 @@
 #include <robot_common/triple_buffer.hpp>
 #include <robot_motion_hardware/hardware_command.hpp>
 #include <robot_motion_hardware/hardware_state.hpp>
+#include <robot_motion_hardware/joint_hold.hpp>
 #include <robot_mujoco_interfaces/msg/mujoco_state.hpp>
 #include <hardware_interface/system_interface.hpp>
 #include <rclcpp/logger.hpp>
 
 #include <atomic>
+#include <chrono>
 #include <memory>
 #include <optional>
 #include <string>
@@ -58,13 +60,6 @@ public:
   const robot_mujoco_interfaces::msg::MujocoState* try_acquire_mujoco_state() noexcept;
 
 private:
-  enum class HardwareMode
-  {
-    kPassive,
-    kHold,
-    kControl
-  };
-
   struct Joint
   {
     std::string name;
@@ -74,9 +69,7 @@ private:
     double upper;
 
     // Owned by the simulation thread while active.
-    HardwareMode mode{HardwareMode::kPassive};
-    double hold_position{};
-    bool impedance_control{};
+    JointHold hold{};
   };
 
   struct ImuOffsets
@@ -94,7 +87,7 @@ private:
   void run(std::stop_token stop_token);
   bool step();
   bool physics_step(const HardwareCommand& frame);
-  void update_hold(const HardwareCommand& frame);
+  void compute_hold_torques();
   bool publish_state();
   void publish_imus();
   void publish_mujoco_state();
@@ -129,6 +122,7 @@ private:
   std::unique_ptr<MujocoStatePublisher> state_publisher_;
   std::uint64_t state_sequence_{};
   double power_on_delay_{};
+  std::chrono::duration<double> write_timeout_{ 0.1 };
   std::atomic<bool> activation_pending_{ false };
   std::atomic<bool> failed_{ false };
   std::jthread simulation_thread_;

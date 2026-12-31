@@ -67,6 +67,7 @@ struct HardwareConfig
   VirtualSupportSettings virtual_support{};
   std::vector<std::string> imu_frames;  // Ordered URDF link names.
   double imu_rate{200.0};  // Hz
+  std::optional<double> write_timeout;  // Seconds without a fresh hardware command, or the driver's default.
 };
 
 struct RobotConfig

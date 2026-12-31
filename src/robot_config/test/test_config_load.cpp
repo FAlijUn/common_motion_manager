@@ -78,6 +78,14 @@ TEST_F(ConfigFile, ReadsHardwarePlugin)
   const auto mujoco = robot_config::ConfigLoad::load_robot_config(path).hardware;
   EXPECT_EQ(mujoco.plugin, "robot_motion_hardware/MujocoHardware");
   EXPECT_DOUBLE_EQ(mujoco.power_on_delay, 0.0);
+  EXPECT_FALSE(mujoco.write_timeout);
+  write(robot + "hardware: {plugin: robot_motion_hardware/MujocoHardware, write_timeout: 0.25}");
+  EXPECT_EQ(robot_config::ConfigLoad::load_robot_config(path).hardware.write_timeout, 0.25);
+  for(const std::string value : {"0", "-1", ".nan", ".inf", "bad", "null"})
+  {
+    write(robot + "hardware: {plugin: robot_motion_hardware/MujocoHardware, write_timeout: " + value + "}");
+    EXPECT_THROW(robot_config::ConfigLoad::load_robot_config(path), std::invalid_argument) << value;
+  }
   write(robot + "hardware: {plugin: robot_motion_hardware/MujocoHardware, power_on_delay: 2.5}");
   EXPECT_DOUBLE_EQ(robot_config::ConfigLoad::load_robot_config(path).hardware.power_on_delay, 2.5);
   for(const std::string value : {"-1", ".nan", ".inf", "bad", "null"})

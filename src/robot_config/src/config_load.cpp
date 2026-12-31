@@ -92,6 +92,15 @@ HardwareConfig read_hardware(const YAML::Node& hardware, const std::string& file
     throw std::invalid_argument(file + ": expected a nonempty hardware.plugin");
   }
   HardwareConfig config{plugin.Scalar()};
+  if(const auto timeout = hardware["write_timeout"])
+  {
+    const double seconds = timeout.as<double>(0.0);
+    if(!std::isfinite(seconds) || seconds <= 0.0)
+    {
+      throw std::invalid_argument(file + ": hardware.write_timeout must be finite and positive");
+    }
+    config.write_timeout = seconds;
+  }
   if(const auto frames = hardware["imu_frames"])
   {
     if(!frames.IsSequence())

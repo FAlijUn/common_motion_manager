@@ -30,6 +30,7 @@ robot:
   base_type: floating
 hardware:
   plugin: robot_motion_hardware/MujocoHardware
+  write_timeout: 0.1
   power_on_delay: 2.0
   virtual_support:
     enabled: true
@@ -213,7 +214,10 @@ hardware_interface::ResourceManager hardware(xml, true, true);
 | 命令 `<joint>/kp` | 刚度，N·m/rad，非负 |
 | 命令 `<joint>/kd` | 阻尼，N·m·s/rad，非负 |
 
-### 激活与接管
+### 硬件层关节保持
+
+每个驱动关节拥有一个 [JointHold](include/robot_motion_hardware/joint_hold.hpp)，由硬件工作线程独占。
+它管理模式和保持位置，不依赖行为树、控制器或 MuJoCo。Home 结束后无需继续运行任务来维持姿态。
 
 在 `robot_config.yaml` 中用 `hardware.power_on_delay` 设置上电前的被动仿真秒数。G1 示例设为 2 秒，省略或设为 0 时立即上电。
 
@@ -222,9 +226,17 @@ hardware_interface::ResourceManager hardware(xml, true, true);
 - `kHold` 会持续施加保持力矩。空指令不会覆盖已记录的位置。仿真时间、重力和接触照常运行，关节保持只作用于驱动关节，浮动根由吊架独立支撑。
 - 关节收到正的 `kp`、`kd` 或非零前馈力矩就进入 `kControl`。未接管的关节继续保持。
 - 阻抗控制释放时（两个增益和前馈力矩都归零），重新采集实际位置并回到 `kHold`。纯力矩控制接管后，零力矩仍按零力矩执行。
-- 模式切换依据仿真线程收到的指令。若宿主停止写入且没有提交清零帧，硬件继续执行上一帧。
+- 硬件仍处于激活状态且 `write()` 停止刷新时，仿真线程在 `hardware.write_timeout` 到期后让
+  `kControl` 关节进入 `kHold`。只在进入时记录一次实测位置，后续有效控制指令可以重新接管。
+  MuJoCo 默认超时为 0.1 秒，可配置为有限正数，应大于正常写入间隔。
 
 保持模式按位置误差和速度计算期望加速度，采用临界阻尼设计，自然频率为 40 rad/s。用 MuJoCo 质量矩阵和偏置力计算所需力矩。仿真参数未在真机标定。
+
+后续带电机位置闭环的驱动可在独立发送线程中复用 `JointHold`。上电调用 `activate(q)`，
+每周期用有效反馈调用 `update(q, command)`，帧过期时传 `nullptr`。进入保持后，
+`hold_command(kp, kd)` 生成固定位置、零目标速度和零前馈的五字段指令，驱动负责周期发送。
+增益应按关节单独标定。处于其他模式或增益无效时该方法返回 `std::nullopt`。
+本仓库尚未接入真机总线。反馈丢失、驱动掉电和通信中断需要设备端保护，关节保持也不能保证整机平衡。
 
 `kControl` 每个物理步使用 MuJoCo 当前的 `qpos`、`qvel` 计算力矩。
 
@@ -250,10 +262,11 @@ torque = effort + kp * (position - q) + kd * (velocity - dq);
 | `write()` | 校验并发布整组指令。返回成功表示已提交，紧接着的读取可能仍是上一帧 |
 | 仿真周期 | 获取最新指令，计算并限幅力矩，写入 `qfrc_applied`，执行 `mj_step()`，发布反馈 |
 
-未消费的中间帧可能被覆盖。**宿主暂停写入时仿真仍会推进，插件会继续执行最后一帧指令。**
-硬件层没有独立的指令超时机制。若上层控制线程停止运行，控制器的超时检查也会停止。
+未消费的中间帧可能被覆盖。仿真线程用单调时钟检查最近一次 `write()` 提交的时间戳。
+控制器的 `command_timeout` 检查上层目标是否更新，硬件的 `write_timeout` 检查控制循环是否持续写入。
+持续调用 `write()` 重发相同内容仍算有效写入。
 停止某个关节的任一命令接口时，`perform_command_mode_switch()` 立即清空该关节的五个命令并发布更新，
-保留其他关节已提交的指令。力矩变化在仿真线程处理该帧后可见。
+保留其他关节已提交的指令，不刷新原帧的写入时间。力矩变化在仿真线程处理该帧后可见。
 
 宿主应串行执行生命周期切换与读写。配置时重置模型并提供初始反馈。激活会清除旧指令，保留同一份仿真状态，进入保持后才启动控制器。
 停用时等待线程退出，保留位置、速度及吊架目标，清零关节命令与驱动力矩。再次激活从保留的状态继续。

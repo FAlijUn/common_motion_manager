@@ -187,6 +187,14 @@ hardware_interface::CallbackReturn MujocoHardware::on_init(const hardware_interf
         imu_frames.push_back(name);
       }
     }
+    if(const auto timeout = info.hardware_parameters.find("write_timeout"); timeout != info.hardware_parameters.end())
+    {
+      write_timeout_ = std::chrono::duration<double>(parse_number(timeout->second, 0.0));
+      if(write_timeout_.count() <= 0.0)
+      {
+        throw_config_error("MuJoCo write_timeout must be positive");
+      }
+    }
     if(const auto delay = info.hardware_parameters.find("power_on_delay"); delay != info.hardware_parameters.end())
     {
       power_on_delay_ = parse_number(delay->second, 0.0);
@@ -314,7 +322,7 @@ hardware_interface::CallbackReturn MujocoHardware::on_configure(const rclcpp_lif
   {
     for(auto& joint : joints_)
     {
-      joint.mode = HardwareMode::kPassive;
+      joint.hold.deactivate();
     }
     RCLCPP_INFO(logger_, "MuJoCo passive: zero drive torque for %.3f s before power-on", power_on_delay_);
     return start_simulation();
@@ -374,9 +382,7 @@ void MujocoHardware::enter_hold()
 {
   for(auto& joint : joints_)
   {
-    joint.mode = HardwareMode::kHold;
-    joint.hold_position = scene_->data().qpos[joint.qpos];
-    joint.impedance_control = false;
+    joint.hold.activate(scene_->data().qpos[joint.qpos]);
   }
 }
 
@@ -492,6 +498,7 @@ hardware_interface::return_type MujocoHardware::write(const rclcpp::Time&, const
     }
   }
   std::copy(command_.joints.begin(), command_.joints.end(), submitted_.joints.begin());
+  submitted_.stamp = std::chrono::steady_clock::now();
   publish_command();
   return hardware_interface::return_type::OK;
 }
@@ -501,7 +508,8 @@ void MujocoHardware::publish_command()
   auto& frame = command_buffer_->write_buffer();
   std::copy(submitted_.joints.begin(), submitted_.joints.end(), frame.joints.begin());
   frame.sequence = ++submitted_.sequence;
-  frame.stamp = std::chrono::steady_clock::now();
+  // A partial mode switch must not extend the lifetime of other joints' last write.
+  frame.stamp = submitted_.stamp;
   command_buffer_->publish();
 }
 
@@ -540,38 +548,19 @@ void MujocoHardware::run(std::stop_token stop_token)
   }
 }
 
-void MujocoHardware::update_hold(const HardwareCommand& frame)
+void MujocoHardware::compute_hold_torques()
 {
   const auto& model = scene_->model();
   auto& data = scene_->data();
   // Critically damped position error dynamics. Scale the gains by joint inertia below.
   constexpr double omega = 40.0;  // rad/s
   bool holding = false;
-  for(std::size_t i = 0; i < joints_.size(); ++i)
+  for(const auto& joint : joints_)
   {
-    auto& joint = joints_[i];
-    const auto& command = frame.joints[i];
-    if(joint.mode == HardwareMode::kPassive)
-    {
-      continue;
-    }
-    const bool impedance = command.kp > 0.0 || command.kd > 0.0;
-    if(impedance || command.effort != 0.0)
-    {
-      joint.mode = HardwareMode::kControl;
-      joint.impedance_control = impedance;
-    }
-    else if(joint.mode == HardwareMode::kControl && joint.impedance_control)
-    {
-      // A cleared impedance command releases the joint. Zero in a torque stream is still a command.
-      joint.mode = HardwareMode::kHold;
-      joint.hold_position = data.qpos[joint.qpos];
-      joint.impedance_control = false;
-    }
-    if(joint.mode == HardwareMode::kHold)
+    if(joint.hold.mode() == HardwareMode::kHold)
     {
       holding = true;
-      hold_acceleration_[joint.dof] = omega * omega * (joint.hold_position - data.qpos[joint.qpos]) -
+      hold_acceleration_[joint.dof] = omega * omega * (joint.hold.position() - data.qpos[joint.qpos]) -
                                       2.0 * omega * data.qvel[joint.dof];
     }
     else
@@ -592,9 +581,15 @@ bool MujocoHardware::step()
   {
     simulation_interface_->apply_pending(*virtual_support_);
   }
-  // Hold the last target, but recompute impedance using the current physics state every step.
+  // Check the producer's timestamp even if no new frame arrived. All substeps share this decision.
   command_buffer_->try_acquire();
   const auto& frame = command_buffer_->read_buffer();
+  const bool fresh = frame.fresh(std::chrono::steady_clock::now(), write_timeout_);
+  for(std::size_t i = 0; i < joints_.size(); ++i)
+  {
+    auto& joint = joints_[i];
+    joint.hold.update(scene_->data().qpos[joint.qpos], fresh ? &frame.joints[i] : nullptr);
+  }
   for(int i = 0; i < physics_substeps_; ++i)
   {
     if(!physics_step(frame))
@@ -617,18 +612,18 @@ bool MujocoHardware::step()
 
 bool MujocoHardware::physics_step(const HardwareCommand& frame)
 {
-  update_hold(frame);
+  compute_hold_torques();
   auto& data = scene_->data();
   for(std::size_t i = 0; i < joints_.size(); ++i)
   {
     const auto& joint = joints_[i];
     const auto& command = frame.joints[i];
-    if(joint.mode == HardwareMode::kPassive)
+    if(joint.hold.mode() == HardwareMode::kPassive)
     {
       data.qfrc_applied[joint.dof] = 0.0;
       continue;
     }
-    const double torque = joint.mode == HardwareMode::kHold ?
+    const double torque = joint.hold.mode() == HardwareMode::kHold ?
                               hold_torque_[joint.dof] + data.qfrc_bias[joint.dof] :
                               command.effort + command.kp * (command.position - data.qpos[joint.qpos]) +
                                   command.kd * (command.velocity - data.qvel[joint.dof]);
@@ -737,6 +732,7 @@ const robot_mujoco_interfaces::msg::MujocoState* MujocoHardware::try_acquire_muj
 
 void MujocoHardware::clear_commands()
 {
+  submitted_.stamp = {};
   std::fill(command_.joints.begin(), command_.joints.end(), JointCommand{});
   std::fill(submitted_.joints.begin(), submitted_.joints.end(), JointCommand{});
 }
@@ -764,8 +760,9 @@ hardware_interface::CallbackReturn MujocoHardware::stop(bool release_support)
   std::fill(state_.joints.effort.begin(), state_.joints.effort.end(), 0.0);
   if(scene_)
   {
-    for(const auto& joint : joints_)
+    for(auto& joint : joints_)
     {
+      joint.hold.deactivate();
       scene_->data().qfrc_applied[joint.dof] = 0.0;
     }
   }
