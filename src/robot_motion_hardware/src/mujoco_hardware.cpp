@@ -127,6 +127,8 @@ hardware_interface::CallbackReturn MujocoHardware::on_init(const hardware_interf
       }
       joints_.push_back(map_joint(joint, urdf));
     }
+    hold_acceleration_.resize(scene_->model().nv);
+    hold_torque_.resize(scene_->model().nv);
     state_ = HardwareState(joints_.size());
     command_ = HardwareCommand(joints_.size());
     submitted_ = HardwareCommand(joints_.size());
@@ -209,6 +211,13 @@ hardware_interface::CallbackReturn MujocoHardware::on_activate(const rclcpp_life
     RCLCPP_ERROR(logger_, "Activation requires a healthy MuJoCo simulation and an active ROS context");
     return hardware_interface::CallbackReturn::ERROR;
   }
+  // Capture once before the first physics step, including on reactivation.
+  for(auto& joint : joints_)
+  {
+    joint.mode = HardwareMode::kHold;
+    joint.hold_position = scene_->data().qpos[joint.qpos];
+    joint.impedance_control = false;
+  }
   // Replace any unread command left over from the previous activation.
   clear_commands();
   publish_command();
@@ -216,6 +225,7 @@ hardware_interface::CallbackReturn MujocoHardware::on_activate(const rclcpp_life
   {
     simulation_thread_ = std::jthread([this](std::stop_token token) { run(token); });
     state_publisher_->start();
+    RCLCPP_INFO(logger_, "MuJoCo active: holding %zu joints until controller takeover", joints_.size());
     return hardware_interface::CallbackReturn::SUCCESS;
   }
   catch(const std::exception& error)
@@ -348,18 +358,63 @@ void MujocoHardware::run(std::stop_token stop_token)
   }
 }
 
+void MujocoHardware::update_hold(const HardwareCommand& frame)
+{
+  const auto& model = scene_->model();
+  auto& data = scene_->data();
+  // Critically damped position error dynamics. Scale the gains by joint inertia below.
+  constexpr double omega = 40.0;  // rad/s
+  bool holding = false;
+  for(std::size_t i = 0; i < joints_.size(); ++i)
+  {
+    auto& joint = joints_[i];
+    const auto& command = frame.joints[i];
+    const bool impedance = command.kp > 0.0 || command.kd > 0.0;
+    if(impedance || command.effort != 0.0)
+    {
+      joint.mode = HardwareMode::kControl;
+      joint.impedance_control = impedance;
+    }
+    else if(joint.mode == HardwareMode::kControl && joint.impedance_control)
+    {
+      // A cleared impedance command releases the joint. Zero in a torque stream is still a command.
+      joint.mode = HardwareMode::kHold;
+      joint.hold_position = data.qpos[joint.qpos];
+      joint.impedance_control = false;
+    }
+    if(joint.mode == HardwareMode::kHold)
+    {
+      holding = true;
+      hold_acceleration_[joint.dof] = omega * omega * (joint.hold_position - data.qpos[joint.qpos]) -
+                                      2.0 * omega * data.qvel[joint.dof];
+    }
+    else
+    {
+      hold_acceleration_[joint.dof] = 0.0;
+    }
+  }
+  if(holding)
+  {
+    // Unactuated coordinates (including the floating root) never receive a holding torque.
+    mj_mulM(&model, &data, hold_torque_.data(), hold_acceleration_.data());
+  }
+}
+
 bool MujocoHardware::step()
 {
   // Hold the last target, but recompute impedance using the current physics state every step.
   command_buffer_->try_acquire();
   const auto& frame = command_buffer_->read_buffer();
+  update_hold(frame);
   auto& data = scene_->data();
   for(std::size_t i = 0; i < joints_.size(); ++i)
   {
     const auto& joint = joints_[i];
     const auto& command = frame.joints[i];
-    const double torque = command.effort + command.kp * (command.position - data.qpos[joint.qpos]) +
-                          command.kd * (command.velocity - data.qvel[joint.dof]);
+    const double torque = joint.mode == HardwareMode::kHold ?
+                              hold_torque_[joint.dof] + data.qfrc_bias[joint.dof] :
+                              command.effort + command.kp * (command.position - data.qpos[joint.qpos]) +
+                                  command.kd * (command.velocity - data.qvel[joint.dof]);
     if(!std::isfinite(torque))
     {
       RCLCPP_ERROR(logger_, "Non-finite torque for %s", joint.name.c_str());

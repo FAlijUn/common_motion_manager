@@ -10,7 +10,9 @@
 #include <lifecycle_msgs/msg/state.hpp>
 #include <rclcpp/rclcpp.hpp>
 
+#include <algorithm>
 #include <chrono>
+#include <cmath>
 #include <limits>
 #include <thread>
 
@@ -133,6 +135,29 @@ TEST_F(MujocoHardware, PublishesOnlyNewFramesWithMatchedSubscribers)
   publisher.stop();
 }
 
+// Replay a powered G1 from its reset pose. Only scalar actuators can apply torques.
+void step_held_reference(robot_mujoco_model::MujocoModel& scene, const urdf::Model& robot)
+{
+  const auto& model = scene.model();
+  auto& data = scene.data();
+  std::vector<double> acceleration(model.nv), torque(model.nv);
+  for(int id = 0; id < model.njnt; ++id)
+  {
+    if(model.jnt_type[id] == mjJNT_FREE) continue;
+    const int dof = model.jnt_dofadr[id];
+    acceleration[dof] = -1600.0 * data.qpos[model.jnt_qposadr[id]] - 80.0 * data.qvel[dof];
+  }
+  mj_mulM(&model, &data, torque.data(), acceleration.data());
+  for(int id = 0; id < model.njnt; ++id)
+  {
+    if(model.jnt_type[id] == mjJNT_FREE) continue;
+    const int dof = model.jnt_dofadr[id];
+    const auto limit = robot.getJoint(mj_id2name(&model, mjOBJ_JOINT, id))->limits->effort;
+    data.qfrc_applied[dof] = std::clamp(torque[dof] + data.qfrc_bias[dof], -limit, limit);
+  }
+  scene.step();
+}
+
 TEST_F(MujocoHardware, CapturesCompleteMujocoMessagesIndependentlyOfControlReads)
 {
   for(const auto base : { BaseType::kFixed, BaseType::kFloating })
@@ -174,6 +199,14 @@ TEST_F(MujocoHardware, CapturesCompleteMujocoMessagesIndependentlyOfControlReads
     rclcpp::Node viewer("mujoco_state_test_viewer");
     for(int activation = 0; activation < 2; ++activation)
     {
+      if(activation != 0)
+      {
+        reference.reset();
+        ASSERT_EQ(hardware.on_configure(previous), hw::CallbackReturn::SUCCESS);
+        const auto* reset = hardware.try_acquire_mujoco_state();
+        ASSERT_NE(reset, nullptr);
+        sequence = reset->sequence;
+      }
       auto subscription = viewer.create_subscription<robot_mujoco_interfaces::msg::MujocoState>(
           "/mujoco/state", rclcpp::QoS(1).best_effort(), [](const robot_mujoco_interfaces::msg::MujocoState&) {});
       ASSERT_EQ(hardware.on_activate(previous), hw::CallbackReturn::SUCCESS);
@@ -185,7 +218,7 @@ TEST_F(MujocoHardware, CapturesCompleteMujocoMessagesIndependentlyOfControlReads
       // A slow consumer can skip steps. Replay exactly up to the acquired frame.
       while(sequence < frame.sequence)
       {
-        reference.step();
+        step_held_reference(reference, robot->urdf_model());
         ++sequence;
       }
       check_frame(frame);
@@ -211,7 +244,7 @@ TEST_F(MujocoHardware, AdvancesWithoutWritesAndMatchesDirectMuJoCoForEveryJoint)
       EXPECT_FALSE(hardware.command_interface_exists("world_joint/effort"));
       EXPECT_FALSE(hardware.command_interface_exists("base_fixed/effort"));
 
-      // Match the acquired frame by replaying gravity from reset, allowing skipped steps.
+      // Match the acquired frame by replaying the held pose, allowing skipped steps.
       const auto elbow = hardware.claim_state_interface("left_elbow_joint/velocity");
       ASSERT_TRUE(wait_for_state(hardware, [&] { return elbow.get_value() != 0.0; }));
       const int elbow_id = mj_name2id(&m, mjOBJ_JOINT, "left_elbow_joint");
@@ -219,7 +252,7 @@ TEST_F(MujocoHardware, AdvancesWithoutWritesAndMatchesDirectMuJoCoForEveryJoint)
       const auto dof = m.jnt_dofadr[elbow_id];
       for(int i = 0; i < 1000 && d.qvel[dof] != elbow.get_value(); ++i)
       {
-        reference.step();
+        step_held_reference(reference, robot->urdf_model());
       }
       ASSERT_DOUBLE_EQ(d.qvel[dof], elbow.get_value());
 
@@ -238,7 +271,8 @@ TEST_F(MujocoHardware, AdvancesWithoutWritesAndMatchesDirectMuJoCoForEveryJoint)
       }
       ASSERT_TRUE(hardware.write(start, period).ok);
       const auto effort = hardware.claim_state_interface("left_elbow_joint/effort");
-      ASSERT_TRUE(wait_for_state(hardware, [&] { return effort.get_value() != 0.0; }));
+      const auto expected = (elbow_id + 1) * 0.003;
+      ASSERT_TRUE(wait_for_state(hardware, [&] { return effort.get_value() == expected; }));
       for(int id = 0; id < m.njnt; ++id)
       {
         if(m.jnt_type[id] == mjJNT_FREE)
@@ -252,6 +286,61 @@ TEST_F(MujocoHardware, AdvancesWithoutWritesAndMatchesDirectMuJoCoForEveryJoint)
   }
 }
 
+TEST_F(MujocoHardware, HoldsOnActivationAndRecapturesAfterImpedanceControl)
+{
+  const auto robot = RobotModelFactory::create({ "moveit", "unitree_g1", "none", BaseType::kFixed });
+  hw::ResourceManager hardware(robot_motion_hardware::generate_hardware_description(*robot, mujoco_config), true, true);
+  auto q = hardware.claim_state_interface("left_elbow_joint/position");
+  auto dq = hardware.claim_state_interface("left_elbow_joint/velocity");
+  auto other = hardware.claim_state_interface("right_elbow_joint/position");
+  auto effort = hardware.claim_state_interface("left_elbow_joint/effort");
+  auto target = hardware.claim_command_interface("left_elbow_joint/position");
+  auto kp = hardware.claim_command_interface("left_elbow_joint/kp");
+  auto kd = hardware.claim_command_interface("left_elbow_joint/kd");
+
+  for(int i = 0; i < 100; ++i)
+  {
+    ASSERT_TRUE(hardware.write(start, period).ok);
+    std::this_thread::sleep_for(2ms);
+  }
+  ASSERT_TRUE(hardware.read(start, period).ok);
+  EXPECT_NEAR(q.get_value(), 0.0, 1e-3);
+  EXPECT_NEAR(dq.get_value(), 0.0, 1e-3);
+  EXPECT_GT(std::abs(effort.get_value()), 0.1);
+
+  target.set_value(0.35);
+  kp.set_value(60.0);
+  kd.set_value(0.7);
+  ASSERT_TRUE(hardware.write(start, period).ok);
+  ASSERT_TRUE(wait_for_state(hardware, [&] { return q.get_value() > 0.25 && std::abs(dq.get_value()) < 0.03; }));
+  EXPECT_NEAR(other.get_value(), 0.0, 0.01);
+  const double captured = q.get_value();
+  target.set_value(0.0);
+  kp.set_value(0.0);
+  kd.set_value(0.0);
+  ASSERT_TRUE(hardware.write(start, period).ok);
+  std::this_thread::sleep_for(400ms);
+  ASSERT_TRUE(hardware.read(start, period).ok);
+  EXPECT_NEAR(q.get_value(), captured, 0.01);
+  EXPECT_NEAR(dq.get_value(), 0.0, 0.01);
+
+  // Repeated idle writes and lifecycle transitions must not reset the target to zero.
+  ASSERT_TRUE(hardware.write(start, period).ok);
+  rclcpp_lifecycle::State inactive(lifecycle_msgs::msg::State::PRIMARY_STATE_INACTIVE, "inactive");
+  rclcpp_lifecycle::State active(lifecycle_msgs::msg::State::PRIMARY_STATE_ACTIVE, "active");
+  ASSERT_EQ(hardware.set_component_state("MujocoHardware", inactive), hw::return_type::OK);
+  ASSERT_EQ(hardware.set_component_state("MujocoHardware", active), hw::return_type::OK);
+  std::this_thread::sleep_for(300ms);
+  ASSERT_TRUE(hardware.read(start, period).ok);
+  EXPECT_NEAR(q.get_value(), captured, 0.01);
+  EXPECT_NEAR(dq.get_value(), 0.0, 0.01);
+  target.set_value(-0.2);
+  kp.set_value(60.0);
+  kd.set_value(0.7);
+  ASSERT_TRUE(hardware.write(start, period).ok);
+  ASSERT_TRUE(wait_for_state(hardware, [&] { return q.get_value() < 0.0; }));
+}
+
 TEST_F(MujocoHardware, PublishesWholeBatchesAndStopsOnlyTheRequestedJoint)
 {
   const auto robot = RobotModelFactory::create({ "moveit", "unitree_g1" });
@@ -262,6 +351,11 @@ TEST_F(MujocoHardware, PublishesWholeBatchesAndStopsOnlyTheRequestedJoint)
   auto right = hardware.claim_command_interface(right_key);
   auto left_effort = hardware.claim_state_interface(left_key);
   auto right_effort = hardware.claim_state_interface(right_key);
+  // Let both joints leave their activation hold before checking torque-only frames.
+  left.set_value(0.01);
+  right.set_value(-0.01);
+  ASSERT_TRUE(hardware.write(start, period).ok);
+  ASSERT_TRUE(wait_for_state(hardware, [&] { return left_effort.get_value() == 0.01; }));
   for(int i = 1; i <= 2000; ++i)
   {
     left.set_value(i * 0.001);
@@ -318,8 +412,10 @@ TEST_F(MujocoHardware, LimitsTorqueAndStopsStaleCommands)
   EXPECT_DOUBLE_EQ(command.get_value(), 0.0);
   EXPECT_DOUBLE_EQ(effort.get_value(), 0.0);
   EXPECT_DOUBLE_EQ(position.get_value(), frozen);
-  ASSERT_TRUE(wait_for_state(hardware, [&] { return position.get_value() != frozen; }));
-  EXPECT_DOUBLE_EQ(effort.get_value(), 0.0);
+  // Re-activation captures the stopped position, not the stale command or reset pose.
+  ASSERT_TRUE(wait_for_state(hardware, [&] { return effort.get_value() != 0.0; }));
+  EXPECT_NE(effort.get_value(), 2.0);
+  EXPECT_LE(std::abs(effort.get_value()), limit);
   rclcpp_lifecycle::State unconfigured(State::PRIMARY_STATE_UNCONFIGURED, "unconfigured");
   ASSERT_EQ(hardware.set_component_state("MujocoHardware", unconfigured), hw::return_type::OK);
   ASSERT_EQ(hardware.set_component_state("MujocoHardware", inactive), hw::return_type::OK);
@@ -376,7 +472,10 @@ TEST_F(MujocoHardware, RecomputesImpedanceEveryStepAndClampsCombinedTorque)
   {
     EXPECT_DOUBLE_EQ(command->get_value(), 0.0);
   }
-  ASSERT_TRUE(wait_for_state(hardware, [&] { return effort.get_value() == 0.0; }));
+  // Clearing impedance brakes the slider and holds the release point.
+  ASSERT_TRUE(wait_for_state(hardware, [&] { return std::abs(dq.get_value()) < 1e-5; }));
+  EXPECT_LT(std::abs(effort.get_value()), 0.01);
+  EXPECT_GT(q.get_value(), 0.0);
 }
 
 TEST_F(MujocoHardware, RejectsNegativeGainsAndOverflow)

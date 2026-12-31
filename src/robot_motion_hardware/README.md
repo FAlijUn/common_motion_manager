@@ -106,13 +106,24 @@ hardware_interface::ResourceManager hardware(xml, true, true);
 | 命令 `<joint>/kp` | 刚度，N·m/rad，非负 |
 | 命令 `<joint>/kd` | 阻尼，N·m·s/rad，非负 |
 
-五个命令初始均为零。仿真线程每个物理步都使用 MuJoCo 当前的 `qpos`、`qvel` 计算力矩。
+### 激活与接管
+
+`MujocoHardware` 在每次激活时记录各驱动关节的实际位置，默认进入 `kHold`。模式由仿真线程按关节管理，不需要额外的模式请求接口。
+
+- `kHold` 会持续施加保持力矩。空指令不会覆盖已记录的位置。仿真时间、重力和接触照常运行，浮动根不受控，站立仍需外部支撑或平衡控制器。
+- 关节收到正的 `kp`、`kd` 或非零前馈力矩就进入 `kControl`。未接管的关节继续保持。
+- 阻抗控制释放时（两个增益和前馈力矩都归零），重新采集实际位置并回到 `kHold`。纯力矩控制接管后，零力矩仍按零力矩执行。
+- 模式切换依据仿真线程收到的指令。若宿主停止写入且没有提交清零帧，硬件继续执行上一帧。
+
+保持模式按位置误差和速度计算期望加速度，采用临界阻尼设计，自然频率为 40 rad/s。用 MuJoCo 质量矩阵和偏置力计算所需力矩。仿真参数未在真机标定。
+
+`kControl` 每个物理步使用 MuJoCo 当前的 `qpos`、`qvel` 计算力矩。
 
 ```cpp
 torque = effort + kp * (position - q) + kd * (velocity - dq);
 ```
 
-合成力矩受 URDF 的 effort 限制和可选的 `effort` 命令接口 min/max 约束。
+两种模式的力矩都受 URDF 的 effort 限制和可选的 `effort` 命令接口 min/max 约束。
 纯力矩控制时保持 `kp = kd = 0`。现有调用方使用生成的描述即可继续单独写入 `effort`。
 手写的 `<ros2_control>` 需为每个关节声明全部五个命令接口。
 [JointCommandController](../robot_controller_manager/robot_controllers/README.md) 统一处理上游指令、超时和渐入。
@@ -134,7 +145,7 @@ torque = effort + kp * (position - q) + kd * (velocity - dq);
 停止某个关节的任一命令接口时，`perform_command_mode_switch()` 立即清空该关节的五个命令并发布更新，
 保留其他关节已提交的指令。力矩变化在仿真线程处理该帧后可见。
 
-宿主应串行执行生命周期切换与读写。配置时重置模型并提供初始反馈，激活时先发布全零指令再启动线程。
+宿主应串行执行生命周期切换与读写。配置时重置模型并提供初始反馈，激活时清除旧指令，记录当前关节位置并以保持模式启动仿真。
 停用时等待线程退出，保留最后的位置和速度，清零命令与力矩。再次激活从保留的状态继续。
 关闭、错误处理和析构都会回收线程。
 

@@ -54,6 +54,12 @@ public:
   const robot_mujoco_interfaces::msg::MujocoState* try_acquire_mujoco_state() noexcept;
 
 private:
+  enum class HardwareMode
+  {
+    kHold,
+    kControl
+  };
+
   struct Joint
   {
     std::string name;
@@ -61,11 +67,17 @@ private:
     int dof;
     double lower;
     double upper;
+
+    // Owned by the simulation thread while active.
+    HardwareMode mode{HardwareMode::kHold};
+    double hold_position{};
+    bool impedance_control{};
   };
 
   Joint map_joint(const hardware_interface::ComponentInfo& joint, const urdf::Model& urdf) const;
   void run(std::stop_token stop_token);
   bool step();
+  void update_hold(const HardwareCommand& frame);
   bool publish_state();
   void publish_mujoco_state();
   void receive_state();
@@ -76,6 +88,8 @@ private:
   const rclcpp::Logger logger_;
   std::unique_ptr<robot_mujoco_model::MujocoModel> scene_;
   std::vector<Joint> joints_;
+  std::vector<double> hold_acceleration_;
+  std::vector<double> hold_torque_;
 
   // Stable storage for the exported ros2_control handles. Only the host accesses it.
   HardwareState state_;

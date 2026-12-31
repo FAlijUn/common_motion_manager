@@ -151,8 +151,10 @@ TEST_F(JointCommandController, ChainedFrameDrivesHardwareOnceAndExpires)
     time += period;
     expect_effort(scale);
   };
-  ASSERT_TRUE(hardware.read(start, period).ok);
-  tick(0.0);
+  // The first empty controller update leaves hardware in its activation hold.
+  ASSERT_EQ(controller->update(time, period), ci::return_type::OK);
+  ASSERT_TRUE(hardware.write(time, period).ok);
+  time += period;
   frame();
   // At 2 ms per cycle the installed 100 ms ramp and timeout each span 50 ticks.
   for(int i = 1; i <= 50; ++i)

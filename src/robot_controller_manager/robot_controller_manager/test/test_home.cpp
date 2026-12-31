@@ -95,7 +95,14 @@ protected:
     std::this_thread::sleep_for(std::chrono::milliseconds(250));
     const auto* state = resources.read_state();
     ASSERT_FALSE(state->is_stale(std::chrono::milliseconds(100)));
-    EXPECT_EQ(state->joints[elbow].effort, 0.0);
+    // The controller watchdog has cleared its outputs. Hardware now holds the measured pose.
+    EXPECT_NE(state->joints[elbow].effort, 0.0);
+    EXPECT_NEAR(state->joints[elbow].velocity, 0.0, pose.velocity_tolerance);
+    for(const auto& [name, motion] : motions)
+    {
+      EXPECT_TRUE(motion.settled(pose.groups.at(name).joints, pose.position_tolerance, pose.velocity_tolerance))
+          << name;
+    }
     manager.stop();
   }
 };

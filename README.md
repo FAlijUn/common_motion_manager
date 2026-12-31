@@ -26,7 +26,7 @@
 以下示例在 **无图形窗口的 MuJoCo 仿真** 中运行。G1 先让双腿和腰部回位，同时保持双臂的初始姿态。下半身稳定后，双臂开始回位，双腿和腰部继续接收保持目标。
 
 > [!IMPORTANT]
-> 当前没有自主平衡控制器。运行此示例前，请确认 [robot_config.yaml](src/robot_config/config/robot_config.yaml) 中的 `robot.base_type` 为 `fixed`，再按下文构建，以固定基座模拟骨盆支撑。Home 成功后停止刷新目标，持续保持姿态需要后续控制器接管。
+> 当前没有自主平衡控制器。运行此示例前，请确认 [robot_config.yaml](src/robot_config/config/robot_config.yaml) 中的 `robot.base_type` 为 `fixed`，再按下文构建，以固定基座模拟骨盆支撑。MuJoCo 硬件激活后保持关节位置，Home 完成且控制器清空阻抗指令后重新保持。此功能无法维持浮动基座平衡。
 
 ### 1. 准备环境
 

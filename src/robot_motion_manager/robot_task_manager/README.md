@@ -36,7 +36,7 @@ ros2 action send_goal /robot_task_manager/execute_task robot_task_msg/action/Exe
 2. ROS 确认接收后，任务线程通过 `TaskFactory` 创建行为树。默认以 100 Hz 调用 `tick()`，每个周期最多发布一帧运动目标。参数错误以 `ABORTED` 返回，具体原因见 `message`。
 3. Action 的反馈定时器每 50 ms 取一次最新进度。`current_stage` 表示当前阶段，`elapsed_time` 以秒计。代码在锁外执行行为树、发布目标、发送反馈和结果。
 4. 取消只针对当前目标。任务尚未创建时可以直接取消。运行中的 Home 会停止行为树并提交所选组的清零指令。清零帧发布失败会返回失败。发布成功只表示控制通道已接收指令。
-5. 任务结束后销毁行为树，服务端取走结果并释放槽位。终态后不再刷新目标，后续保持需由其他控制逻辑接管。没有新指令时，控制器会按 `command_timeout` 清零。
+5. 任务结束后销毁行为树，服务端取走结果并释放槽位。终态后不再刷新目标。没有新指令时，控制器会按 `command_timeout` 清零。`MujocoHardware` 收到清零的阻抗指令后重新保持当前关节位置。
 
 `result` 保存任务最后进入的阶段，未进入任何阶段时为空。`error_code` 的取值见下表。
 
