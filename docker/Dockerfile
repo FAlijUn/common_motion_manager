@@ -5,6 +5,7 @@ ARG UBUNTU_MIRROR
 ARG ROS_MIRROR
 ARG CUDA_HOST=developer.download.nvidia.com
 # MoveIt core/planning and ros2_control interfaces/controllers build from source.
+# Studio uses SDL2/X11 and Filament with Vulkan.
 # The CUDA packages below target Ubuntu 22.04 / amd64.
 RUN if [ -n "$UBUNTU_MIRROR" ]; then \
       sed -Ei "s#http://(archive|security)[.]ubuntu[.]com/ubuntu#$UBUNTU_MIRROR#g" /etc/apt/sources.list; \
@@ -18,7 +19,8 @@ RUN if [ -n "$UBUNTU_MIRROR" ]; then \
     && sed -i "s/developer.download.nvidia.com/$CUDA_HOST/g" /etc/apt/sources.list.d/cuda-ubuntu2204-x86_64.list \
     && apt-get update && apt-get install -y --no-install-recommends \
       libccd-dev libompl-dev libfcl-dev libzmq5 nlohmann-json3-dev qt6-base-dev \
-      libglfw3 libvulkan1 \
+      libwebp-dev libvulkan1 mesa-vulkan-drivers libx11-dev libxext-dev \
+      libxrandr-dev libxcursor-dev libxi-dev libxfixes-dev libxss-dev \
       ros-humble-control-toolbox ros-humble-geometric-shapes ros-humble-moveit-msgs \
       ros-humble-random-numbers ros-humble-ruckig ros-humble-srdfdom \
       cuda-nvcc-13-2 cuda-driver-dev-13-2 cuda-nvrtc-dev-13-2 cuda-cccl-13-2 \
@@ -37,13 +39,19 @@ RUN uv python install 3.11 \
     && "$CUROBO_WARP_PYTHON" -c 'import warp; assert warp.__version__ == "1.19.0"' \
     && test -f "$CUROBO_WARP_LIBRARY" && test -f /opt/curobo-warp/warp/native/builtin.h
 
-# Keep the native SDK and both viewers on the same MJB format.
+# Keep the SDK and Studio application sources on the same release.
 RUN curl -fsSL --retry 3 -o /tmp/mujoco.tar.gz \
       https://github.com/google-deepmind/mujoco/releases/download/4.2.0/mujoco-4.2.0-linux-x86_64.tar.gz \
     && echo "dcee29be206ff8a6505e976c92276943eefc5b7dc74a5ff3cd2522ef03df3152  /tmp/mujoco.tar.gz" | sha256sum -c - \
     && mkdir -p /opt/mujoco \
     && tar -xzf /tmp/mujoco.tar.gz -C /opt/mujoco --strip-components=1 \
     && rm /tmp/mujoco.tar.gz
+
+COPY studio/ /tmp/studio/
+RUN cmake -S /tmp/studio -B /tmp/studio/build -DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_PREFIX=/opt/mujoco \
+    && cmake --build /tmp/studio/build --target mujoco_studio --parallel 4 \
+    && cmake --install /tmp/studio/build \
+    && rm -rf /tmp/studio
 
 WORKDIR /workspace
 CMD ["bash"]

@@ -46,7 +46,7 @@ cd common_motion_manager
 - [cuRobo C++ 运行库](src/robot_motion_core/third_party/curobo_cpp_runtime/CMakeLists.txt) 需要 CUDA Toolkit 12.3 或更高版本及 Warp 原生头文件。默认查找 `/opt/curobo-warp/warp/native/builtin.h`，CUDA 架构默认值为 `120`。其他 GPU 请按实际环境设置 `CUDAARCHS`。模型库同时链接 MoveIt 与 cuRobo，选择 MoveIt 仍需构建 cuRobo 依赖。
 - [关节控制器](src/robot_controller_manager/robot_controllers/CMakeLists.txt) 需要 Ruckig。仓库已提供 [BehaviorTree.CPP](src/robot_motion_manager/third_party) 的 x86_64 和 ARM64 预编译库。
 
-如果本机已有开发镜像 `control-framework-dev:humble-cu132`，可在仓库根目录运行以下命令。仓库未附带该镜像的构建脚本。
+如果本机已有开发镜像 `control-framework-dev:humble-cu132`，可在仓库根目录运行以下命令。实时窗口需要 X11、Vulkan 和 [Studio 4.2 C++ 库](docker/studio/CMakeLists.txt)。建议用[配套 Compose 配置](docker/compose.yaml)构建镜像并挂载显示器。
 
 ```bash
 docker run --rm -it --name cmm-dev --gpus all \
@@ -150,12 +150,15 @@ flowchart TB
 # 无显示器时检查装配结果和 MuJoCo 模型维度
 ros2 run robot_motion_mujoco model_preview
 
-# 在有图形环境的终端任选一个查看器
+# 实时观察任务服务端运行的 Home
+ros2 run robot_motion_mujoco mujoco_viewer
+
+# 独立检查装配结果
 ros2 launch robot_motion_rviz display.launch.py
 ros2 launch robot_motion_mujoco display.launch.py
 ```
 
-[RViz](src/robot_motion_rviz) 用于检查 URDF 和 TF。[MuJoCo 查看器](src/robot_motion_mujoco) 启动独立仿真实例。两者均不会实时显示上面 Action 服务端正在执行的 Home 动作。
+[MuJoCo Studio 4.2 实时窗口](src/robot_motion_mujoco) 订阅 `/mujoco/state`，可在任务执行前后单独打开或关闭。默认的 MuJoCo Studio 预览和 [RViz](src/robot_motion_rviz) 仍用于独立检查模型。
 
 ## 开发指南
 
