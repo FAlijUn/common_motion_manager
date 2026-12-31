@@ -15,6 +15,7 @@ add_library(${PROJECT_NAME} SHARED
   src/task_runner.cpp
   src/task_resources.cpp
   src/joint_motion.cpp
+  plugin/src/common/switch_controllers.cpp
   plugin/src/home/home.cpp)
 target_compile_features(${PROJECT_NAME} PUBLIC cxx_std_20)
 target_include_directories(${PROJECT_NAME} PUBLIC
@@ -40,6 +41,8 @@ if(BUILD_TESTING)
   target_link_libraries(test_task_factory ${PROJECT_NAME})
   ament_add_gtest(test_joint_motion test/test_joint_motion.cpp)
   target_link_libraries(test_joint_motion ${PROJECT_NAME})
+  ament_add_gtest(test_switch_controllers test/test_switch_controllers.cpp)
+  target_link_libraries(test_switch_controllers ${PROJECT_NAME})
   ament_add_gtest(test_home test/test_home.cpp)
   target_link_libraries(test_home ${PROJECT_NAME} yaml-cpp robot_model_interface::robot_model_interface
     robot_mujoco_model::robot_mujoco_model)

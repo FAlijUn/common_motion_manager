@@ -108,7 +108,6 @@ bool RobotControllerManager::build_switch_order(const ControllerSwitchRequest& r
       plan.deactivate.push_back(info);
     }
   }
-  const auto retained = plan.next_active_controllers.size();
   for(const auto& name : request.activate)
   {
     auto* info = &controllers_.at(name);
@@ -130,6 +129,39 @@ bool RobotControllerManager::build_switch_order(const ControllerSwitchRequest& r
       }
     }
   }
+
+  if(request.auto_deactivate && request.deactivate.empty())
+  {
+    // Use the same configuration snapshot as validation. ALL must never imply a takeover.
+    std::set<std::string_view> requested;
+    for(const auto& [info, config] : plan.command_configs)
+    {
+      if(config.type == controller_interface::interface_configuration_type::INDIVIDUAL)
+      {
+        requested.insert(config.names.begin(), config.names.end());
+      }
+    }
+    for(auto* owner : active_controllers_)
+    {
+      const auto& loans = owner->command_interfaces;
+      const auto covered = [&](const auto& key) { return requested.contains(key); };
+      if(std::ranges::find(request.activate, owner->name) != request.activate.end() ||
+         std::ranges::none_of(loans, covered))
+      {
+        continue;
+      }
+      // A controller releases all its loans together. Never silently abandon the rest of a group.
+      const auto missing = std::ranges::find_if_not(loans, covered);
+      if(missing != loans.end())
+      {
+        error = "Cannot automatically deactivate '" + owner->name + "': no replacement for '" + *missing + "'";
+        return false;
+      }
+      plan.deactivate.push_back(owner);
+      std::erase(plan.next_active_controllers, owner);
+    }
+  }
+  const auto retained = active_controllers_.size() - plan.deactivate.size();
 
   const auto order = [&](std::vector<ControllerInfo*>& nodes, bool stopping) {
     DependencyGraph graph(nodes.size());

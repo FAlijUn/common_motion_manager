@@ -1,4 +1,5 @@
 #include <home/home.hpp>
+#include <common/switch_controllers.hpp>
 #include <robot_meta_task/task_factory.hpp>
 
 #include <ament_index_cpp/get_package_share_directory.hpp>
@@ -436,6 +437,7 @@ std::unique_ptr<TaskRunner> build_home_tree(TaskResources& resources, HomePose p
   auto execution = std::make_shared<HomeExecution>(resources, std::move(pose));
   auto context = std::make_shared<TaskContext>();
   BT::BehaviorTreeFactory factory;
+  register_switch_controllers(factory, resources, context);
   factory.registerNodeType<MoveToHome>("MoveToHome", context, execution);
   const auto tree = share() / "xml/home" / (tree_file.empty() ? "home.xml" : tree_file);
   auto runner = std::make_unique<TaskRunner>(factory, tree, std::move(context));

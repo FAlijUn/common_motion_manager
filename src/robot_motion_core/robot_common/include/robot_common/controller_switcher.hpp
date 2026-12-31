@@ -12,6 +12,8 @@ struct ControllerSwitchRequest
 {
   std::vector<std::string> activate;
   std::vector<std::string> deactivate;
+  // With no explicit stop list, allow complete replacement of active command owners.
+  bool auto_deactivate{ false };
 };
 
 enum class ControllerSwitchStatus

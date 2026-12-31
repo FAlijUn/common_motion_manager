@@ -1431,6 +1431,11 @@ TEST_F(ControlLoopTest, G1SwitchCannotTakeWaistFromAnActivePassThrough)
   hold.commands = { controller_interface::interface_configuration_type::INDIVIDUAL, { key } };
   ASSERT_TRUE(manager.start());
   const std::string lower = "lower_body_passthrough_controller";
+  const auto partial = manager.switch_controllers({ { "hold" }, {}, true });
+  EXPECT_EQ(partial.request_id, 0u);
+  EXPECT_NE(partial.message.find(lower), std::string::npos);
+  EXPECT_NE(partial.message.find("no replacement"), std::string::npos);
+  EXPECT_TRUE(info(lower).has_assigned_interfaces());
   const auto conflict = manager.switch_controllers({ { "hold" }, { "upper_body_passthrough_controller" } });
   EXPECT_EQ(conflict.status, ControllerSwitchStatus::kFailed);
   EXPECT_EQ(conflict.request_id, 0u);
@@ -1459,6 +1464,58 @@ TEST_F(ControlLoopTest, G1SwitchCannotTakeWaistFromAnActivePassThrough)
   EXPECT_TRUE(resources().command_interface_is_claimed("waist_controller/waist_yaw_joint/velocity"));
   EXPECT_FALSE(info("hold").has_assigned_interfaces());
   EXPECT_EQ(controller(lower).get_state().id(), lifecycle_msgs::msg::State::PRIMARY_STATE_ACTIVE);
+}
+
+TEST_F(ControlLoopTest, G1ActivateOnlyReplacesLowerBodyWriterAndKeepsJointControllers)
+{
+  ASSERT_TRUE(initialize_simulation());
+  auto& replacement = add_probe("replacement");
+  ASSERT_TRUE(manager.start());
+  const std::string lower = "lower_body_passthrough_controller";
+  const auto commands = info(lower).command_interfaces;
+  ASSERT_FALSE(commands.empty());
+  replacement.commands = { controller_interface::interface_configuration_type::INDIVIDUAL, commands };
+  const auto handoff = [&](const std::string& target, const std::string& previous) {
+    const auto accepted = manager.switch_controllers({ { target }, {}, true });
+    ASSERT_NE(accepted.request_id, 0u) << accepted.message;
+    const auto result = wait_for_switch(accepted.request_id);
+    ASSERT_TRUE(result);
+    ASSERT_EQ(result->status, ControllerSwitchStatus::kSucceeded) << result->message;
+    EXPECT_EQ(info(target).command_interfaces, commands);
+    EXPECT_FALSE(info(previous).has_assigned_interfaces());
+    EXPECT_EQ(controller(previous).get_state().id(), lifecycle_msgs::msg::State::PRIMARY_STATE_INACTIVE);
+    for(const auto* retained : { "left_leg_controller", "right_leg_controller", "waist_controller",
+                                 "upper_body_passthrough_controller" })
+    {
+      EXPECT_EQ(controller(retained).get_state().id(), lifecycle_msgs::msg::State::PRIMARY_STATE_ACTIVE);
+    }
+  };
+  ASSERT_NO_FATAL_FAILURE(handoff("replacement", lower));
+  ASSERT_NO_FATAL_FAILURE(handoff(lower, "replacement"));
+}
+
+TEST_F(ControlLoopTest, AutomaticHandoffRequiresNamedCommandsAndHonorsAllRequestedControllers)
+{
+  add_hardware("drive");
+  add_probe("both").commands = { controller_interface::interface_configuration_type::INDIVIDUAL,
+                                 { "drive/position", "drive/velocity" } };
+  add_probe("position").commands = { controller_interface::interface_configuration_type::INDIVIDUAL,
+                                     { "drive/position" } };
+  add_probe("velocity").commands = { controller_interface::interface_configuration_type::INDIVIDUAL,
+                                     { "drive/velocity" } };
+  add_probe("all");
+  ASSERT_NO_FATAL_FAILURE(prepare_interfaces());
+  ASSERT_TRUE(register_references());
+  ASSERT_TRUE(activate("both"));
+  std::string error;
+  EXPECT_FALSE(prepare_switch({ { "all" }, {}, true }, error));
+  EXPECT_FALSE(prepare_switch({ { "position", "velocity", "both" }, {}, true }, error));
+  EXPECT_FALSE(prepare_switch({ { "position", "velocity" }, {} }, error));
+  ASSERT_TRUE(prepare_switch({ { "position", "velocity" }, {}, true }, error)) << error;
+  EXPECT_EQ(controller_names(switch_plan.deactivate), std::vector<std::string>{ "both" });
+  EXPECT_EQ(controller_names(switch_plan.next_active_controllers),
+            (std::vector<std::string>{ "position", "velocity" }));
+  EXPECT_EQ(active_controllers(), std::vector<std::string>{ "both" });
 }
 
 TEST_F(ControlLoopTest, SwitchPlanAllowsOnlyReleasedCommandInterfacesAndSharesFeedback)

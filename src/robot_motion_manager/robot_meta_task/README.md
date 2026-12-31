@@ -87,6 +87,29 @@ if(state && !state->is_stale(std::chrono::milliseconds(100)))
 断开连接后，提交返回失败，查询返回 `std::nullopt`。未知或过期的 ID 也返回 `std::nullopt`。
 每次重新初始化控制系统后，应丢弃旧请求 ID。Home 不会自动提交切换请求。
 
+### 在行为树中只指定目标控制器
+
+Home 的工厂已注册 `SwitchControllers`。其他任务可在创建树之前注册同一个节点。
+
+```cpp
+#include <common/switch_controllers.hpp>
+
+robot_meta_task::register_switch_controllers(factory, resources, context);
+```
+
+例如，切回 G1 下半身的透传控制时，只需填写要激活的实例名。
+
+```xml
+<Timeout msec="1000">
+  <SwitchControllers activate="lower_body_passthrough_controller" message="{switch_error}"/>
+</Timeout>
+```
+
+- 省略 `deactivate` 时，管理器根据指令接口查找当前占用者。新控制器合起来能接管占用者的全部指令时，管理器才自动停用它。只接管腰部时，系统会拒绝自动停用同时负责双腿的下半身透传控制器。无冲突的控制器继续运行。
+- 显式填写 `deactivate` 时只停用指定实例。也可以只写 `deactivate`。至少提供一个实例名，多个名字用分号分隔，也可通过 `activate="{controllers}"` 读取黑板中的名单。
+- 节点首次 tick 提交一次请求，后续 tick 每次查询一次。切换成功后才执行序列中的下一步。失败时可通过可选的 `message` 输出读取原因。传入 `context` 时，节点名会成为当前任务阶段。
+- `Timeout` 的时限由任务自行选择。超时或取消任务只会停止等待，管理器仍可能完成已经受理的切换。
+
 ## 独立任务线程的目标发布
 
 同一行为树的节点共享一个 [TaskResources](include/robot_meta_task/task_resources.hpp)。宿主在控制器启动后调用

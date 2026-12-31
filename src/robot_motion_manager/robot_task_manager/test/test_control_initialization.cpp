@@ -1,4 +1,5 @@
 #include <robot_task_manager/robot_task_manager.hpp>
+#include <common/switch_controllers.hpp>
 
 #include <gtest/gtest.h>
 #include <rclcpp/utilities.hpp>
@@ -172,6 +173,30 @@ TEST_F(ControlInitializationTest, TaskResourcesSwitchG1ControllersAndCannotReach
   ASSERT_NO_FATAL_FAILURE(switch_and_check({ { lower }, {} }));
   EXPECT_EQ(previous.switch_controllers({ {}, { lower } }).request_id, 0u);
   EXPECT_FALSE(previous.switch_result(1));
+}
+
+TEST_F(ControlInitializationTest, SwitchControllersTreeReleasesAndRestoresG1PassThrough)
+{
+  RobotTaskManager manager(directory / "control.yaml");
+  ASSERT_TRUE(manager.initialize_control());
+  auto& task = resources(manager);
+  BT::BehaviorTreeFactory factory;
+  auto context = std::make_shared<robot_meta_task::TaskContext>();
+  robot_meta_task::register_switch_controllers(factory, task, context);
+  robot_meta_task::TaskRunner runner(factory, directory / "switch_controllers.xml", context);
+  const auto period = std::chrono::milliseconds(10);
+  ASSERT_EQ(runner.tick(period), robot_meta_task::TaskStatus::kRunning);
+  EXPECT_EQ(runner.current_stage(), "release");
+  const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(2);
+  while(runner.status() == robot_meta_task::TaskStatus::kRunning && std::chrono::steady_clock::now() < deadline)
+  {
+    std::this_thread::sleep_for(period);
+    runner.tick(period);
+  }
+  EXPECT_EQ(runner.status(), robot_meta_task::TaskStatus::kSucceeded) << runner.error();
+  EXPECT_EQ(runner.current_stage(), "restore");
+  EXPECT_EQ(task.switch_controllers({ {}, { "waist_controller" } }).request_id, 0u);
+  EXPECT_TRUE(controller(manager).running());
 }
 
 TEST_F(ControlInitializationTest, MissingHardwareLeavesModelAvailableAndChannelsDisconnected)

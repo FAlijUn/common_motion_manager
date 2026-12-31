@@ -9,6 +9,7 @@ namespace robot_meta_task
 void TaskResources::connect_controller_switcher(const std::shared_ptr<robot_common::ControllerSwitcher>& switcher)
 {
   switcher_ = switcher;
+  ++connection_version_;
 }
 
 robot_common::ControllerSwitchResult TaskResources::switch_controllers(

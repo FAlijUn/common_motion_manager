@@ -272,6 +272,12 @@ ID 为零、未知或已过期时返回 `std::nullopt`。同一管理器重启�
 仅允许 `ACTIVE` 和 `INACTIVE` 状态。已处于目标状态的条目通过校验。
 校验失败时 `message` 返回具体原因。校验不执行生命周期回调，也不申领或释放接口。
 
+直接调用 C++ 接口时，`ControllerSwitchRequest::auto_deactivate` 默认为 `false`，指令接口冲突会导致请求被拒绝。
+行为树的 [SwitchControllers](../../robot_motion_manager/robot_meta_task/README.md#在行为树中只指定目标控制器) 省略 `deactivate` 时会开启自动交接。
+任务线程汇总待激活控制器通过 `INDIVIDUAL` 声明的指令接口，与运行中控制器实际持有的接口逐一匹配。
+只有原控制器的全部指令接口都有人接管时，才会将其加入停用名单。若只覆盖部分接口，拒绝整次切换并报告缺少接管的接口。
+显式停用名单优先。共享状态接口和 `ALL` 不触发自动停用。自动生成的计划仍须通过依赖排序与接口冲突检查。
+
 校验通过后，管理器生成内部的 `ControllerSwitchPlan`，其中的指针引用本次运行已加载的 `ControllerInfo`。
 `build_switch_order()` 用完整的已注册引用接口名称匹配命令接口。普通硬件接口和共享状态接口不产生级联依赖。
 管理器用 Kahn 算法排序，同时满足条件的节点优先选原名单中靠前的节点。
