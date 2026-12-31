@@ -10,6 +10,7 @@ find_package(robot_config REQUIRED)
 find_package(robot_model_interface REQUIRED)
 find_package(robot_mujoco_interfaces REQUIRED)
 find_package(robot_mujoco_model REQUIRED)
+find_package(std_srvs REQUIRED)
 find_package(tinyxml2_vendor REQUIRED)
 find_package(TinyXML2 REQUIRED)
 find_package(Threads REQUIRED)
@@ -34,7 +35,8 @@ target_include_directories(${PROJECT_NAME} PUBLIC
 target_link_libraries(${PROJECT_NAME} PUBLIC robot_config::robot_config robot_model_interface::robot_model_interface rclcpp::rclcpp
   PRIVATE tinyxml2::tinyxml2)
 
-add_library(mujoco_hardware SHARED src/mujoco_hardware.cpp src/mujoco_state_publisher.cpp src/virtual_support.cpp)
+add_library(mujoco_hardware SHARED
+  src/mujoco_hardware.cpp src/mujoco_state_publisher.cpp src/mujoco_simulation_interface.cpp src/virtual_support.cpp)
 target_compile_features(mujoco_hardware PUBLIC cxx_std_20)
 target_include_directories(mujoco_hardware PUBLIC
   $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>
@@ -42,7 +44,8 @@ target_include_directories(mujoco_hardware PUBLIC
 target_link_libraries(mujoco_hardware
   PUBLIC hardware_interface::hardware_interface rclcpp::rclcpp robot_common::robot_common hardware_frames
     robot_mujoco_interfaces::robot_mujoco_interfaces__rosidl_typesupport_cpp
-  PRIVATE pluginlib::pluginlib robot_mujoco_model::robot_mujoco_model urdf::urdf Threads::Threads)
+  PRIVATE pluginlib::pluginlib robot_mujoco_model::robot_mujoco_model std_srvs::std_srvs__rosidl_typesupport_cpp
+    urdf::urdf Threads::Threads)
 set_target_properties(mujoco_hardware PROPERTIES INSTALL_RPATH "$<TARGET_FILE_DIR:mujoco::mujoco>")
 pluginlib_export_plugin_description_file(hardware_interface mujoco_hardware.xml)
 
@@ -63,6 +66,6 @@ if(BUILD_TESTING)
   ament_add_gtest(test_mujoco_hardware test/test_mujoco_hardware.cpp)
   set_tests_properties(test_mujoco_hardware PROPERTIES ENVIRONMENT "ROS_LOCALHOST_ONLY=1;ROS_DOMAIN_ID=94")
   target_link_libraries(test_mujoco_hardware ${PROJECT_NAME} mujoco_hardware hardware_interface::hardware_interface
-    robot_mujoco_model::robot_mujoco_model rclcpp::rclcpp)
+    robot_mujoco_model::robot_mujoco_model rclcpp::rclcpp std_srvs::std_srvs__rosidl_typesupport_cpp)
 endif()
 ament_package()

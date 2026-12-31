@@ -1,4 +1,5 @@
 #include <robot_mujoco_hardware/mujoco_hardware.hpp>
+#include <robot_mujoco_hardware/mujoco_simulation_interface.hpp>
 #include <robot_mujoco_hardware/mujoco_state_publisher.hpp>
 #include <robot_mujoco_hardware/virtual_support.hpp>
 #include <robot_motion_hardware/hardware_error.hpp>
@@ -327,6 +328,10 @@ hardware_interface::CallbackReturn MujocoHardware::start_simulation()
 {
   try
   {
+    if(virtual_support_)
+    {
+      simulation_interface_ = std::make_unique<MujocoSimulationInterface>();
+    }
     simulation_thread_ = std::jthread([this](std::stop_token token) { run(token); });
     state_publisher_->start();
     return hardware_interface::CallbackReturn::SUCCESS;
@@ -456,7 +461,7 @@ void MujocoHardware::run(std::stop_token stop_token)
       if(!rclcpp::ok() || !step() || !publish_state())
       {
         failed_ = true;
-        return;
+        break;
       }
       if(activating)
       {
@@ -469,6 +474,10 @@ void MujocoHardware::run(std::stop_token stop_token)
   {
     RCLCPP_ERROR(logger_, "MuJoCo simulation thread failed: %s", error.what());
     failed_ = true;
+  }
+  if(simulation_interface_)
+  {
+    simulation_interface_->close();
   }
 }
 
@@ -520,6 +529,10 @@ void MujocoHardware::update_hold(const HardwareCommand& frame)
 
 bool MujocoHardware::step()
 {
+  if(simulation_interface_)
+  {
+    simulation_interface_->apply_pending(*virtual_support_);
+  }
   // Hold the last target, but recompute impedance using the current physics state every step.
   command_buffer_->try_acquire();
   const auto& frame = command_buffer_->read_buffer();
@@ -629,6 +642,7 @@ hardware_interface::CallbackReturn MujocoHardware::stop(bool release_support)
     simulation_thread_.join();
     receive_state();
   }
+  simulation_interface_.reset();
   if(virtual_support_ && release_support)
   {
     virtual_support_->release();

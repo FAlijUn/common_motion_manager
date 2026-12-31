@@ -26,6 +26,7 @@ class Model;
 
 namespace robot_motion_hardware
 {
+class MujocoSimulationInterface;
 class MujocoStatePublisher;
 class VirtualSupport;
 
@@ -96,6 +97,7 @@ private:
   std::unique_ptr<robot_mujoco_model::MujocoModel> scene_;
   // The support borrows the scene and must be destroyed first.
   std::unique_ptr<VirtualSupport> virtual_support_;
+  std::unique_ptr<MujocoSimulationInterface> simulation_interface_;
   double initial_lift_height_{};
   int physics_substeps_{ 1 };
   std::vector<Joint> joints_;

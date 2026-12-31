@@ -1,0 +1,6 @@
+# Absolute world Z of the floating base, in metres.
+float64 height
+---
+# True when the simulation thread has set the target, not when motion has settled.
+bool success
+string message

@@ -43,10 +43,34 @@ hardware:
 `initial_lift_height` 是相对复位姿态的提升距离，单位为米，省略时原位支撑。
 配置完成后，吊架从第一个物理步开始工作，关节在 `kPassive` 阶段可以自由摆动。
 示例中参考高度用 1.5 秒提升 15 cm，关节在仿真时间达到 2 秒时自动上电。上电延迟和提升同时计时，
-激活不会等待吊架到位。任务运行和结束后吊架都持续支撑，暂停后重新激活不会重复提升。
+激活不会等待吊架到位。吊架持续支撑到手动释放，暂停后重新激活不会重复提升。
 
 关闭或省略 `virtual_support.enabled` 即可禁用吊架。固定基座需关闭吊架。
-未知连杆和可相对基座运动的连杆会在初始化时被拒绝。当前没有运行时升降、释放服务或吊架任务。
+未知连杆和可相对基座运动的连杆会在初始化时被拒绝。
+
+### 仿真运行中操作吊架
+
+启用配置后，`MujocoHardware` 随仿真线程启动以下服务，无需打开 Viewer。停用硬件时服务随之关闭。
+服务回调由 [MujocoSimulationInterface](src/mujoco_simulation_interface.cpp) 串行处理，
+仿真线程在每帧的首个物理子步前执行请求并确认结果。整个过程独立于关节指令、控制器和 Home 任务。
+
+```bash
+# 将浮动根的世界坐标 Z 设为 0.08 m，再升至 0.15 m。可在两次调用之间观察运动。
+ros2 service call /mujoco/support/move robot_mujoco_interfaces/srv/MoveSupport '{height: 0.08}'
+ros2 service call /mujoco/support/move robot_mujoco_interfaces/srv/MoveSupport '{height: 0.15}'
+```
+
+`move` 使用绝对高度，启动时的 `initial_lift_height` 使用相对提升距离。`success: true` 表示仿真线程已设置目标。
+实际升降受 `max_lift_speed`、支撑力和接触约束。可在 Viewer 或 `/mujoco/state` 中观察 G1 的 `qpos[2]`。
+新目标会覆盖之前的目标。吊架已释放或高度为非有限值时，`move` 返回失败。
+
+**当前 G1 没有自主平衡控制器。释放会立即撤去吊架的力和力矩，机器人可能下落或倾倒。**
+
+```bash
+ros2 service call /mujoco/support/release std_srvs/srv/Trigger '{}'
+# 重新挂接时以当前位姿为锚点。已挂接时重复调用会保留目标高度。
+ros2 service call /mujoco/support/enable std_srvs/srv/Trigger '{}'
+```
 
 ### 物理组件接口
 
