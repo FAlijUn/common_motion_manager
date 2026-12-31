@@ -948,6 +948,105 @@ bool RobotControllerManager::prepare_switch_plan(const ControllerSwitchRequest& 
       plan.next_active_controllers.push_back(info);
     }
   }
+  if(!validate_switch_interfaces(plan, error))
+  {
+    plan = {};
+    return false;
+  }
+  return true;
+}
+
+bool RobotControllerManager::validate_switch_interfaces(const ControllerSwitchPlan& plan, std::string& error) const
+{
+  if(plan.activate.empty() && plan.deactivate.empty())
+  {
+    return true;
+  }
+  // Preserve actual loans, including preassigned inactive controllers. Resolving ALL again
+  // could add references that only became available after the original assignment.
+  std::map<std::string, std::string> owners;
+  for(const auto& [name, info] : controllers_)
+  {
+    for(const auto& key : info.command_interfaces)
+    {
+      owners.emplace(key, name);
+    }
+  }
+  for(const auto* info : plan.deactivate)
+  {
+    for(const auto& key : info->command_interfaces)
+    {
+      owners.at(key).clear();  // This loan will be returned before any activation.
+    }
+  }
+
+  const auto owner_of = [&](const std::string& key) -> std::string {
+    const auto it = owners.find(key);
+    if(it != owners.end())
+    {
+      return it->second;
+    }
+    return resource_manager_->command_interface_is_claimed(key) ? "<external>" : "";
+  };
+
+  auto available = resource_manager_->available_command_interfaces();
+  for(const auto* info : plan.deactivate)
+  {
+    for(const auto& key : info->reference_interfaces)
+    {
+      if(const auto owner = owner_of(key); !owner.empty())
+      {
+        error = "Cannot deactivate '" + info->name + "': reference '" + key + "' is still claimed by '" + owner + "'";
+        return false;
+      }
+      std::erase(available, key);
+    }
+  }
+
+  const auto available_states = resource_manager_->available_state_interfaces();
+  for(const auto* info : plan.activate)
+  {
+    std::vector<std::string> commands;
+    std::vector<std::string> states;
+    if(!info->has_assigned_interfaces())
+    {
+      try
+      {
+        commands = interface_names(info->controller->command_interface_configuration(), [&] { return available; });
+        states = interface_names(info->controller->state_interface_configuration(), [&] { return available_states; });
+      }
+      catch(const std::exception& exception)
+      {
+        error = "Cannot resolve interfaces for '" + info->name + "': " + exception.what();
+        return false;
+      }
+    }
+    for(const auto& key : commands)
+    {
+      if(std::ranges::find(available, key) == available.end())
+      {
+        error = "Command interface '" + key + "' unavailable for '" + info->name + "'";
+        return false;
+      }
+      if(const auto owner = owner_of(key); !owner.empty())
+      {
+        error = "Command interface '" + key + "' requested by '" + info->name + "' already claimed by '" + owner + "'";
+        return false;
+      }
+      owners[key] = info->name;
+    }
+    // Feedback can be shared. Only availability matters for state interfaces.
+    for(const auto& key : states)
+    {
+      if(std::ranges::find(available_states, key) == available_states.end())
+      {
+        error = "State interface '" + key + "' unavailable for '" + info->name + "'";
+        return false;
+      }
+    }
+    // A provider opens its references only after its own interfaces have been assigned.
+    available.insert(available.end(), info->reference_interfaces.begin(), info->reference_interfaces.end());
+  }
   return true;
 }
 

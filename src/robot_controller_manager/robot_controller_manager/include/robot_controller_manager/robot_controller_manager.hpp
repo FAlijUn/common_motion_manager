@@ -111,6 +111,7 @@ private:
   bool deactivate_controllers(const std::vector<std::string>& names);
   bool validate_switch_request(const ControllerSwitchRequest& request, std::string& error) const;
   bool prepare_switch_plan(const ControllerSwitchRequest& request, ControllerSwitchPlan& plan, std::string& error);
+  bool validate_switch_interfaces(const ControllerSwitchPlan& plan, std::string& error) const;
   bool set_controllers_active(const std::vector<std::string>& names, bool active);
   bool register_reference_interfaces(ControllerInfo& info);
   bool unregister_reference_interfaces(ControllerInfo& info) noexcept;

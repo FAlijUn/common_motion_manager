@@ -1018,6 +1018,7 @@ TEST_F(ControlLoopTest, ValidatesSwitchNamesOnSubmissionWithoutChangingTheActive
   reject({ { "standby", "standby" }, {} }, "Duplicate controller 'standby' in activate");
   reject({ {}, { "writer", "writer" } }, "Duplicate controller 'writer' in deactivate");
   reject({ { "standby", "writer" }, { "writer" } }, "'writer' appears in both");
+  reject({ { "standby" }, {} }, "drive/position");
   // A valid request reaches the execution gate without being queued until switching is enabled.
   reject({ { "standby" }, { "writer" } }, "Runtime controller switching is not enabled");
 
@@ -1116,6 +1117,166 @@ TEST_F(ControlLoopTest, SwitchPlanSupportsOneSidedRequestsAndClearsStalePlansOnE
   EXPECT_TRUE(switch_plan.next_active_controllers.empty());
   EXPECT_EQ(active_controllers(), std::vector<std::string>{ "writer" });
   EXPECT_TRUE(resources().command_interface_is_claimed("drive/position"));
+}
+
+TEST_F(ControlLoopTest, G1SwitchCannotTakeWaistFromAnActivePassThrough)
+{
+  ASSERT_TRUE(initialize_simulation());
+  auto& hold = add_probe("hold");
+  const std::string key = "waist_controller/waist_yaw_joint/position";
+  hold.commands = { controller_interface::interface_configuration_type::INDIVIDUAL, { key } };
+  ASSERT_TRUE(manager.start());
+  const std::string lower = "lower_body_passthrough_controller";
+  const auto conflict = manager.switch_controllers({ { "hold" }, { "upper_body_passthrough_controller" } });
+  EXPECT_EQ(conflict.status, ControllerSwitchStatus::kFailed);
+  EXPECT_EQ(conflict.request_id, 0u);
+  EXPECT_NE(conflict.message.find(key), std::string::npos);
+  EXPECT_NE(conflict.message.find(lower), std::string::npos);
+  EXPECT_NE(conflict.message.find("hold"), std::string::npos);
+  const auto handoff = manager.switch_controllers({ { "hold" }, { lower } });
+  EXPECT_EQ(handoff.message, "Runtime controller switching is not enabled");
+  EXPECT_TRUE(resources().command_interface_is_claimed(key));
+  EXPECT_FALSE(info("hold").has_assigned_interfaces());
+  EXPECT_EQ(controller(lower).get_state().id(), lifecycle_msgs::msg::State::PRIMARY_STATE_ACTIVE);
+}
+
+TEST_F(ControlLoopTest, SwitchPlanAllowsOnlyReleasedCommandInterfacesAndSharesFeedback)
+{
+  add_hardware("drive");
+  auto& old = add_probe("old");
+  old.commands = { controller_interface::interface_configuration_type::INDIVIDUAL, { "drive/position" } };
+  auto& replacement = add_probe("replacement");
+  replacement.commands = old.commands;
+  auto& velocity = add_probe("velocity");
+  velocity.commands = { controller_interface::interface_configuration_type::INDIVIDUAL, { "drive/velocity" } };
+  add_feedback_controller();
+  ASSERT_NO_FATAL_FAILURE(prepare_interfaces());
+  ASSERT_TRUE(register_references());
+  ASSERT_TRUE(activate_batch({ "old", "velocity" }));
+
+  std::string error;
+  EXPECT_FALSE(prepare_switch({ { "replacement" }, { "velocity" } }, error));
+  EXPECT_NE(error.find("drive/position"), std::string::npos);
+  EXPECT_NE(error.find("old"), std::string::npos);
+  EXPECT_NE(error.find("replacement"), std::string::npos);
+  EXPECT_TRUE(switch_plan.next_active_controllers.empty());
+
+  ASSERT_TRUE(prepare_switch({ { "replacement", "feedback" }, { "old" } }, error)) << error;
+  EXPECT_TRUE(error.empty());
+  EXPECT_EQ(controller_names(switch_plan.next_active_controllers),
+            (std::vector<std::string>{ "velocity", "replacement", "feedback" }));
+  EXPECT_EQ(active_controllers(), (std::vector<std::string>{ "old", "velocity" }));
+  EXPECT_TRUE(resources().command_interface_is_claimed("drive/position"));
+  EXPECT_FALSE(info("replacement").has_assigned_interfaces());
+  EXPECT_FALSE(info("feedback").has_assigned_interfaces());
+}
+
+TEST_F(ControlLoopTest, SwitchPlanRejectsTwoNewWritersDuplicateCommandsAndMissingInterfaces)
+{
+  add_hardware("drive");
+  auto& first = add_probe("first");
+  first.commands = { controller_interface::interface_configuration_type::INDIVIDUAL, { "drive/position" } };
+  auto& second = add_probe("second");
+  second.commands = first.commands;
+  ASSERT_NO_FATAL_FAILURE(prepare_interfaces());
+  ASSERT_TRUE(register_references());
+
+  std::string error;
+  EXPECT_FALSE(prepare_switch({ { "first", "second" }, {} }, error));
+  EXPECT_NE(error.find("first"), std::string::npos);
+  EXPECT_NE(error.find("second"), std::string::npos);
+  EXPECT_NE(error.find("drive/position"), std::string::npos);
+  EXPECT_TRUE(switch_plan.activate.empty());
+  second.commands.names = { "drive/position", "drive/position" };
+  EXPECT_FALSE(prepare_switch({ { "second" }, {} }, error));
+  EXPECT_NE(error.find("drive/position"), std::string::npos);
+  second.commands.names = { "drive/missing" };
+  EXPECT_FALSE(prepare_switch({ { "second" }, {} }, error));
+  EXPECT_NE(error.find("drive/missing"), std::string::npos);
+  second.commands.names.clear();
+  second.states = { controller_interface::interface_configuration_type::INDIVIDUAL, { "drive/no_feedback" } };
+  EXPECT_FALSE(prepare_switch({ { "second" }, {} }, error));
+  EXPECT_NE(error.find("drive/no_feedback"), std::string::npos);
+  EXPECT_TRUE(active_controllers().empty());
+  check_claims(false);
+}
+
+TEST_F(ControlLoopTest, SwitchPlanRespectsExternalAndPreassignedCommandLoans)
+{
+  add_hardware("drive");
+  add_probe("reserved");
+  add_probe("other");
+  ASSERT_NO_FATAL_FAILURE(prepare_interfaces());
+  ASSERT_TRUE(register_references());
+  std::string error;
+  {
+    auto loan = resources().claim_command_interface("drive/velocity");
+    EXPECT_FALSE(prepare_switch({ { "reserved" }, {} }, error));
+    EXPECT_NE(error.find("drive/velocity"), std::string::npos);
+    EXPECT_NE(error.find("external"), std::string::npos);
+    EXPECT_FALSE(resources().command_interface_is_claimed("drive/position"));
+    EXPECT_TRUE(resources().command_interface_is_claimed("drive/velocity"));
+  }
+  ASSERT_TRUE(assign_interfaces("reserved"));
+  EXPECT_TRUE(prepare_switch({ { "reserved" }, {} }, error)) << error;
+  EXPECT_FALSE(prepare_switch({ { "other" }, { "reserved" } }, error));
+  EXPECT_NE(error.find("reserved"), std::string::npos);
+  EXPECT_TRUE(info("reserved").has_assigned_interfaces());
+  release_interfaces("reserved");
+  check_claims(false);
+}
+
+TEST_F(ControlLoopTest, SwitchPlanProjectsReferenceAvailabilityAndPreservesExistingAllSelection)
+{
+  add_hardware("drive");
+  add_probe("motor");
+  auto& passthrough = add_probe("passthrough");
+  passthrough.commands = { controller_interface::interface_configuration_type::INDIVIDUAL, { "motor/target" } };
+  add_probe("hold").commands = passthrough.commands;
+  ASSERT_NO_FATAL_FAILURE(prepare_interfaces());
+  ASSERT_TRUE(register_references());
+
+  std::string error;
+  EXPECT_FALSE(prepare_switch({ { "passthrough" }, {} }, error));
+  EXPECT_NE(error.find("motor/target"), std::string::npos);
+  ASSERT_TRUE(prepare_switch({ { "motor", "passthrough" }, {} }, error)) << error;
+  EXPECT_FALSE(resources().command_interface_is_available("motor/target"));
+  ASSERT_TRUE(activate_batch({ "motor", "passthrough" }));
+
+  EXPECT_FALSE(prepare_switch({ { "hold" }, {} }, error));
+  EXPECT_NE(error.find("passthrough"), std::string::npos);
+  EXPECT_NE(error.find("motor/target"), std::string::npos);
+  ASSERT_TRUE(prepare_switch({ { "hold" }, { "passthrough" } }, error)) << error;
+  EXPECT_FALSE(prepare_switch({ {}, { "motor" } }, error));
+  EXPECT_NE(error.find("motor/target"), std::string::npos);
+  EXPECT_FALSE(prepare_switch({ { "hold" }, { "passthrough", "motor" } }, error));
+  EXPECT_NE(error.find("motor/target"), std::string::npos);
+  ASSERT_TRUE(prepare_switch({ {}, { "passthrough", "motor" } }, error)) << error;
+  EXPECT_TRUE(resources().command_interface_is_claimed("motor/target"));
+  EXPECT_EQ(active_controllers(), (std::vector<std::string>{ "motor", "passthrough" }));
+}
+
+TEST_F(ControlLoopTest, SwitchPlanExpandsAllAfterWithdrawingOldReferencesAndOpeningNewOnes)
+{
+  add_hardware("drive");
+  add_probe("old").commands = { controller_interface::interface_configuration_type::NONE };
+  add_probe("provider").commands = { controller_interface::interface_configuration_type::NONE };
+  add_probe("all");
+  auto& writer = add_probe("writer");
+  writer.commands = { controller_interface::interface_configuration_type::INDIVIDUAL, { "provider/target" } };
+  ASSERT_NO_FATAL_FAILURE(prepare_interfaces());
+  ASSERT_TRUE(register_references());
+  ASSERT_TRUE(activate("old"));
+
+  std::string error;
+  EXPECT_FALSE(prepare_switch({ { "provider", "all", "writer" }, { "old" } }, error));
+  EXPECT_NE(error.find("provider/target"), std::string::npos);
+  EXPECT_NE(error.find("all"), std::string::npos);
+  EXPECT_NE(error.find("writer"), std::string::npos);
+  ASSERT_TRUE(prepare_switch({ { "provider", "all" }, { "old" } }, error)) << error;
+  EXPECT_TRUE(resources().command_interface_is_available("old/target"));
+  EXPECT_FALSE(resources().command_interface_is_available("provider/target"));
+  check_claims(false);
 }
 
 TEST_F(ControlLoopTest, StartupSelectionLeavesDisabledControllersConfiguredWithoutLoans)
