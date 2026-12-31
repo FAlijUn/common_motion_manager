@@ -46,6 +46,15 @@ robot_common::TripleBuffer commands{ robot_motion_hardware::HardwareCommand(coun
 反馈和指令各自维护递增的 `sequence`，初值为零。生产者在槽位外维护计数器，避免轮换槽位时重复编号。
 `stamp` 使用主机的 `std::chrono::steady_clock`，分别记录反馈采样或接收时刻、指令生成时刻，供本机判断数据时效。
 
+## MuJoCo 状态快照
+
+插件在配置复位和每次成功步进后，将 [MujocoState](../robot_motion_core/robot_mujoco_interfaces/msg/MujocoState.msg)
+写入独立的三缓冲。消息与同一次采集的 `HardwareState` 共用 `sequence`。`time` 是仿真秒数，
+`qpos`、`qvel` 按 MuJoCo 顺序保存完整状态坐标和速度，包括浮动基座。三个槽位在初始化时按 `nq`、`nv` 分配。
+
+单个消费者调用 `try_acquire_mujoco_state()` 获取最新帧。没有新帧时返回 `nullptr`，
+已获取的指针在下一次成功获取前有效。该接口仅在进程内传递消息，当前没有发布 ROS 话题。
+
 ## 配置硬件插件
 
 在 [robot_config.yaml](../robot_config/config/robot_config.yaml) 中填写 pluginlib 注册名。

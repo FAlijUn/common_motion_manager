@@ -8,6 +8,7 @@ find_package(rclcpp REQUIRED)
 find_package(robot_common REQUIRED)
 find_package(robot_config REQUIRED)
 find_package(robot_model_interface REQUIRED)
+find_package(robot_mujoco_interfaces REQUIRED)
 find_package(robot_mujoco_model REQUIRED)
 find_package(tinyxml2_vendor REQUIRED)
 find_package(TinyXML2 REQUIRED)
@@ -40,6 +41,7 @@ target_include_directories(mujoco_hardware PUBLIC
   $<INSTALL_INTERFACE:include>)
 target_link_libraries(mujoco_hardware
   PUBLIC hardware_interface::hardware_interface rclcpp::rclcpp robot_common::robot_common hardware_frames
+    robot_mujoco_interfaces::robot_mujoco_interfaces__rosidl_generator_cpp
   PRIVATE pluginlib::pluginlib robot_mujoco_model::robot_mujoco_model urdf::urdf Threads::Threads)
 set_target_properties(mujoco_hardware PROPERTIES INSTALL_RPATH "$<TARGET_FILE_DIR:mujoco::mujoco>")
 pluginlib_export_plugin_description_file(hardware_interface mujoco_hardware.xml)
@@ -48,7 +50,7 @@ install(DIRECTORY include/ DESTINATION include)
 install(TARGETS ${PROJECT_NAME} mujoco_hardware joint_command hardware_frames
   EXPORT export_${PROJECT_NAME} LIBRARY DESTINATION lib)
 ament_export_targets(export_${PROJECT_NAME} HAS_LIBRARY_TARGET)
-ament_export_dependencies(robot_common robot_config robot_model_interface hardware_interface rclcpp)
+ament_export_dependencies(robot_common robot_config robot_model_interface robot_mujoco_interfaces hardware_interface rclcpp)
 
 if(BUILD_TESTING)
   find_package(ament_cmake_gtest REQUIRED)
@@ -56,7 +58,7 @@ if(BUILD_TESTING)
   target_link_libraries(test_hardware_frames hardware_frames robot_common::robot_common)
 
   ament_add_gtest(test_mujoco_hardware test/test_mujoco_hardware.cpp)
-  target_link_libraries(test_mujoco_hardware ${PROJECT_NAME} hardware_interface::hardware_interface
+  target_link_libraries(test_mujoco_hardware ${PROJECT_NAME} mujoco_hardware hardware_interface::hardware_interface
     robot_mujoco_model::robot_mujoco_model rclcpp::rclcpp)
 endif()
 ament_package()

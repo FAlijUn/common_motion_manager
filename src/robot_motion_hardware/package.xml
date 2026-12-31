@@ -12,6 +12,7 @@
   <depend>robot_common</depend>
   <depend>robot_config</depend>
   <depend>robot_model_interface</depend>
+  <depend>robot_mujoco_interfaces</depend>
   <depend>robot_mujoco_model</depend>
   <depend>tinyxml2_vendor</depend>
   <depend>urdf</depend>

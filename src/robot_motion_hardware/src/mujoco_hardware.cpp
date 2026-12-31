@@ -131,6 +131,10 @@ hardware_interface::CallbackReturn MujocoHardware::on_init(const hardware_interf
     submitted_ = HardwareCommand(joints_.size());
     state_buffer_.emplace(state_);
     command_buffer_.emplace(command_);
+    robot_mujoco_interfaces::msg::MujocoState mujoco_state;
+    mujoco_state.qpos.resize(scene_->model().nq);
+    mujoco_state.qvel.resize(scene_->model().nv);
+    mujoco_state_buffer_.emplace(mujoco_state);
     RCLCPP_INFO(logger_, "Loaded %zu joints with five command interfaces each, timestep=%.6f s", joints_.size(),
                 scene_->model().opt.timestep);
     return hardware_interface::CallbackReturn::SUCCESS;
@@ -384,7 +388,28 @@ bool MujocoHardware::publish_state()
   frame.sequence = ++state_sequence_;
   frame.stamp = std::chrono::steady_clock::now();
   state_buffer_->publish();
+  publish_mujoco_state();
   return true;
+}
+
+void MujocoHardware::publish_mujoco_state()
+{
+  const auto& data = scene_->data();
+  auto& frame = mujoco_state_buffer_->write_buffer();
+  frame.sequence = state_sequence_;
+  frame.time = data.time;
+  std::copy_n(data.qpos, frame.qpos.size(), frame.qpos.begin());
+  std::copy_n(data.qvel, frame.qvel.size(), frame.qvel.begin());
+  mujoco_state_buffer_->publish();
+}
+
+const robot_mujoco_interfaces::msg::MujocoState* MujocoHardware::try_acquire_mujoco_state() noexcept
+{
+  if(!mujoco_state_buffer_ || !mujoco_state_buffer_->try_acquire())
+  {
+    return nullptr;
+  }
+  return &mujoco_state_buffer_->read_buffer();
 }
 
 void MujocoHardware::clear_commands()

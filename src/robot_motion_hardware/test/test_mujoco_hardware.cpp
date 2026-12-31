@@ -1,4 +1,5 @@
 #include <robot_motion_hardware/hardware_description.hpp>
+#include <robot_mujoco_hardware/mujoco_hardware.hpp>
 #include <robot_mujoco_model/mujoco_model.hpp>
 
 #include <gtest/gtest.h>
@@ -71,6 +72,67 @@ bool wait_for_state(hw::ResourceManager& hardware, Predicate ready)
     std::this_thread::sleep_for(500us);
   } while(std::chrono::steady_clock::now() < deadline);
   return false;
+}
+
+TEST_F(MujocoHardware, CapturesCompleteMujocoMessagesIndependentlyOfControlReads)
+{
+  for(const auto base : { BaseType::kFixed, BaseType::kFloating })
+  {
+    SCOPED_TRACE(robot_config::to_string(base));
+    const auto robot = RobotModelFactory::create({ "moveit", "unitree_g1", "none", base });
+    const auto xml = robot_motion_hardware::generate_hardware_description(*robot, mujoco_config);
+    const auto systems = hw::parse_control_resources_from_urdf(xml);
+    ASSERT_EQ(systems.size(), 1u);
+    robot_motion_hardware::MujocoHardware hardware;
+    ASSERT_EQ(hardware.on_init(systems.front()), hw::CallbackReturn::SUCCESS);
+    EXPECT_EQ(hardware.try_acquire_mujoco_state(), nullptr);
+
+    robot_mujoco_model::MujocoModel reference(robot->world_description());
+    const auto& model = reference.model();
+    const auto& data = reference.data();
+    const auto check_frame = [&](const robot_mujoco_interfaces::msg::MujocoState& frame) {
+      EXPECT_DOUBLE_EQ(frame.time, data.time);
+      ASSERT_EQ(frame.qpos.size(), static_cast<std::size_t>(model.nq));
+      ASSERT_EQ(frame.qvel.size(), static_cast<std::size_t>(model.nv));
+      for(std::size_t i = 0; i < frame.qpos.size(); ++i)
+      {
+        EXPECT_NEAR(frame.qpos[i], data.qpos[i], 1e-11);
+      }
+      for(std::size_t i = 0; i < frame.qvel.size(); ++i)
+      {
+        EXPECT_NEAR(frame.qvel[i], data.qvel[i], 1e-10);
+      }
+    };
+
+    const rclcpp_lifecycle::State previous;
+    ASSERT_EQ(hardware.on_configure(previous), hw::CallbackReturn::SUCCESS);
+    const auto* initial = hardware.try_acquire_mujoco_state();
+    ASSERT_NE(initial, nullptr);
+    check_frame(*initial);
+    auto sequence = initial->sequence;
+    EXPECT_EQ(hardware.try_acquire_mujoco_state(), nullptr);
+
+    for(int activation = 0; activation < 2; ++activation)
+    {
+      ASSERT_EQ(hardware.on_activate(previous), hw::CallbackReturn::SUCCESS);
+      const auto deadline = std::chrono::steady_clock::now() + 1s;
+      const robot_mujoco_interfaces::msg::MujocoState* frame = nullptr;
+      while(!(frame = hardware.try_acquire_mujoco_state()))
+      {
+        ASSERT_LT(std::chrono::steady_clock::now(), deadline);
+        std::this_thread::sleep_for(500us);
+      }
+      ASSERT_EQ(hardware.on_deactivate(previous), hw::CallbackReturn::SUCCESS);
+      ASSERT_GT(frame->sequence, sequence);
+      // A slow consumer can skip steps. Replay exactly up to the acquired frame.
+      while(sequence < frame->sequence)
+      {
+        reference.step();
+        ++sequence;
+      }
+      check_frame(*frame);
+    }
+  }
 }
 
 TEST_F(MujocoHardware, AdvancesWithoutWritesAndMatchesDirectMuJoCoForEveryJoint)

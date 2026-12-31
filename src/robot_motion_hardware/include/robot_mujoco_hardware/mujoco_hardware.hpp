@@ -3,6 +3,7 @@
 #include <robot_common/triple_buffer.hpp>
 #include <robot_motion_hardware/hardware_command.hpp>
 #include <robot_motion_hardware/hardware_state.hpp>
+#include <robot_mujoco_interfaces/msg/mujoco_state.hpp>
 #include <hardware_interface/system_interface.hpp>
 #include <rclcpp/logger.hpp>
 
@@ -46,6 +47,9 @@ public:
   hardware_interface::return_type read(const rclcpp::Time& time, const rclcpp::Duration& period) override;
   hardware_interface::return_type write(const rclcpp::Time& time, const rclcpp::Duration& period) override;
 
+  // Single consumer. A frame stays valid until the next successful acquisition.
+  const robot_mujoco_interfaces::msg::MujocoState* try_acquire_mujoco_state() noexcept;
+
 private:
   struct Joint
   {
@@ -60,6 +64,7 @@ private:
   void run(std::stop_token stop_token);
   bool step();
   bool publish_state();
+  void publish_mujoco_state();
   void receive_state();
   void publish_command();
   void clear_commands();
@@ -76,6 +81,7 @@ private:
 
   std::optional<robot_common::TripleBuffer<HardwareState>> state_buffer_;
   std::optional<robot_common::TripleBuffer<HardwareCommand>> command_buffer_;
+  std::optional<robot_common::TripleBuffer<robot_mujoco_interfaces::msg::MujocoState>> mujoco_state_buffer_;
   std::uint64_t state_sequence_{};
   std::atomic<bool> failed_{ false };
   std::jthread simulation_thread_;
