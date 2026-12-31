@@ -52,8 +52,17 @@ robot_common::TripleBuffer commands{ robot_motion_hardware::HardwareCommand(coun
 写入独立的三缓冲。消息与同一次采集的 `HardwareState` 共用 `sequence`。`time` 是仿真秒数，
 `qpos`、`qvel` 按 MuJoCo 顺序保存完整状态坐标和速度，包括浮动基座。三个槽位在初始化时按 `nq`、`nv` 分配。
 
-单个消费者调用 `try_acquire_mujoco_state()` 获取最新帧。没有新帧时返回 `nullptr`，
-已获取的指针在下一次成功获取前有效。该接口仅在进程内传递消息，当前没有发布 ROS 话题。
+硬件激活后，`MujocoStatePublisher` 独占该三缓冲的读取端，使用独立线程以 60 Hz 检查
+`/mujoco/state` 的订阅数。只有存在匹配的订阅者且有新帧时才发布最新状态，QoS 为 BestEffort、深度 1。
+每次检查后都按周期休眠。无人订阅时，仿真线程仍持续更新快照，发布线程跳过取帧和发送。
+
+停用硬件时，发布线程随仿真线程一起停止。宿主只可在未激活时调用 `try_acquire_mujoco_state()`，
+并在下次取帧或激活前用完返回的指针。硬件已激活或没有新帧时返回 `nullptr`。
+
+```bash
+ros2 topic echo /mujoco/state --qos-reliability best_effort --once
+ros2 topic hz /mujoco/state
+```
 
 ## 配置硬件插件
 

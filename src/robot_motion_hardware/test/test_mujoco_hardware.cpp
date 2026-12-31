@@ -1,5 +1,6 @@
 #include <robot_motion_hardware/hardware_description.hpp>
 #include <robot_mujoco_hardware/mujoco_hardware.hpp>
+#include <robot_mujoco_hardware/mujoco_state_publisher.hpp>
 #include <robot_mujoco_model/mujoco_model.hpp>
 
 #include <gtest/gtest.h>
@@ -74,6 +75,64 @@ bool wait_for_state(hw::ResourceManager& hardware, Predicate ready)
   return false;
 }
 
+bool take_state(rclcpp::Subscription<robot_mujoco_interfaces::msg::MujocoState>& subscription,
+                robot_mujoco_interfaces::msg::MujocoState& frame)
+{
+  rclcpp::MessageInfo info;
+  const auto deadline = std::chrono::steady_clock::now() + 2s;
+  do
+  {
+    if(subscription.take(frame, info))
+    {
+      return true;
+    }
+    std::this_thread::sleep_for(2ms);
+  } while(std::chrono::steady_clock::now() < deadline);
+  return false;
+}
+
+TEST_F(MujocoHardware, PublishesOnlyNewFramesWithMatchedSubscribers)
+{
+  robot_common::TripleBuffer<robot_mujoco_interfaces::msg::MujocoState> frames;
+  robot_motion_hardware::MujocoStatePublisher publisher(frames);
+  rclcpp::Node viewer("mujoco_state_test_viewer");
+  const auto subscribe = [&] {
+    return viewer.create_subscription<robot_mujoco_interfaces::msg::MujocoState>(
+        "/mujoco/state", rclcpp::QoS(1).best_effort(), [](const robot_mujoco_interfaces::msg::MujocoState&) {});
+  };
+
+  frames.write_buffer().sequence = 1;
+  frames.publish();
+  publisher.start();
+  std::this_thread::sleep_for(80ms);
+  auto subscription = subscribe();
+  robot_mujoco_interfaces::msg::MujocoState frame;
+  ASSERT_TRUE(take_state(*subscription, frame));
+  EXPECT_EQ(frame.sequence, 1u);  // The unread frame survived the idle period.
+  std::this_thread::sleep_for(50ms);
+  rclcpp::MessageInfo info;
+  EXPECT_FALSE(subscription->take(frame, info));
+
+  subscription.reset();
+  std::this_thread::sleep_for(80ms);
+  frames.write_buffer().sequence = 2;
+  frames.publish();
+  std::this_thread::sleep_for(80ms);
+  subscription = subscribe();
+  ASSERT_TRUE(take_state(*subscription, frame));
+  EXPECT_EQ(frame.sequence, 2u);
+
+  publisher.stop();
+  frames.write_buffer().sequence = 3;
+  frames.publish();
+  std::this_thread::sleep_for(50ms);
+  EXPECT_FALSE(subscription->take(frame, info));
+  publisher.start();
+  ASSERT_TRUE(take_state(*subscription, frame));
+  EXPECT_EQ(frame.sequence, 3u);
+  publisher.stop();
+}
+
 TEST_F(MujocoHardware, CapturesCompleteMujocoMessagesIndependentlyOfControlReads)
 {
   for(const auto base : { BaseType::kFixed, BaseType::kFloating })
@@ -112,25 +171,24 @@ TEST_F(MujocoHardware, CapturesCompleteMujocoMessagesIndependentlyOfControlReads
     auto sequence = initial->sequence;
     EXPECT_EQ(hardware.try_acquire_mujoco_state(), nullptr);
 
+    rclcpp::Node viewer("mujoco_state_test_viewer");
     for(int activation = 0; activation < 2; ++activation)
     {
+      auto subscription = viewer.create_subscription<robot_mujoco_interfaces::msg::MujocoState>(
+          "/mujoco/state", rclcpp::QoS(1).best_effort(), [](const robot_mujoco_interfaces::msg::MujocoState&) {});
       ASSERT_EQ(hardware.on_activate(previous), hw::CallbackReturn::SUCCESS);
-      const auto deadline = std::chrono::steady_clock::now() + 1s;
-      const robot_mujoco_interfaces::msg::MujocoState* frame = nullptr;
-      while(!(frame = hardware.try_acquire_mujoco_state()))
-      {
-        ASSERT_LT(std::chrono::steady_clock::now(), deadline);
-        std::this_thread::sleep_for(500us);
-      }
+      EXPECT_EQ(hardware.try_acquire_mujoco_state(), nullptr);
+      robot_mujoco_interfaces::msg::MujocoState frame;
+      ASSERT_TRUE(take_state(*subscription, frame));
       ASSERT_EQ(hardware.on_deactivate(previous), hw::CallbackReturn::SUCCESS);
-      ASSERT_GT(frame->sequence, sequence);
+      ASSERT_GT(frame.sequence, sequence);
       // A slow consumer can skip steps. Replay exactly up to the acquired frame.
-      while(sequence < frame->sequence)
+      while(sequence < frame.sequence)
       {
         reference.step();
         ++sequence;
       }
-      check_frame(*frame);
+      check_frame(frame);
     }
   }
 }

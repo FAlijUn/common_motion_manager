@@ -1,4 +1,5 @@
 #include <robot_mujoco_hardware/mujoco_hardware.hpp>
+#include <robot_mujoco_hardware/mujoco_state_publisher.hpp>
 #include <robot_motion_hardware/hardware_error.hpp>
 
 #include <hardware_interface/types/hardware_interface_type_values.hpp>
@@ -135,6 +136,7 @@ hardware_interface::CallbackReturn MujocoHardware::on_init(const hardware_interf
     mujoco_state.qpos.resize(scene_->model().nq);
     mujoco_state.qvel.resize(scene_->model().nv);
     mujoco_state_buffer_.emplace(mujoco_state);
+    state_publisher_ = std::make_unique<MujocoStatePublisher>(*mujoco_state_buffer_);
     RCLCPP_INFO(logger_, "Loaded %zu joints with five command interfaces each, timestep=%.6f s", joints_.size(),
                 scene_->model().opt.timestep);
     return hardware_interface::CallbackReturn::SUCCESS;
@@ -202,7 +204,7 @@ hardware_interface::CallbackReturn MujocoHardware::on_configure(const rclcpp_lif
 
 hardware_interface::CallbackReturn MujocoHardware::on_activate(const rclcpp_lifecycle::State&)
 {
-  if(failed_ || !rclcpp::ok())
+  if(!state_publisher_ || failed_ || !rclcpp::ok())
   {
     RCLCPP_ERROR(logger_, "Activation requires a healthy MuJoCo simulation and an active ROS context");
     return hardware_interface::CallbackReturn::ERROR;
@@ -213,11 +215,13 @@ hardware_interface::CallbackReturn MujocoHardware::on_activate(const rclcpp_life
   try
   {
     simulation_thread_ = std::jthread([this](std::stop_token token) { run(token); });
+    state_publisher_->start();
     return hardware_interface::CallbackReturn::SUCCESS;
   }
   catch(const std::exception& error)
   {
-    RCLCPP_ERROR(logger_, "Failed to start MuJoCo simulation thread: %s", error.what());
+    RCLCPP_ERROR(logger_, "Failed to start MuJoCo threads: %s", error.what());
+    stop();
     return hardware_interface::CallbackReturn::ERROR;
   }
 }
@@ -229,7 +233,9 @@ hardware_interface::CallbackReturn MujocoHardware::on_deactivate(const rclcpp_li
 
 hardware_interface::CallbackReturn MujocoHardware::on_shutdown(const rclcpp_lifecycle::State&)
 {
-  return stop();
+  const auto result = stop();
+  state_publisher_.reset();
+  return result;
 }
 
 hardware_interface::CallbackReturn MujocoHardware::on_error(const rclcpp_lifecycle::State&)
@@ -405,7 +411,7 @@ void MujocoHardware::publish_mujoco_state()
 
 const robot_mujoco_interfaces::msg::MujocoState* MujocoHardware::try_acquire_mujoco_state() noexcept
 {
-  if(!mujoco_state_buffer_ || !mujoco_state_buffer_->try_acquire())
+  if(simulation_thread_.joinable() || !mujoco_state_buffer_ || !mujoco_state_buffer_->try_acquire())
   {
     return nullptr;
   }
@@ -423,6 +429,7 @@ hardware_interface::CallbackReturn MujocoHardware::stop()
   if(simulation_thread_.joinable())
   {
     simulation_thread_.request_stop();
+    state_publisher_->stop();
     simulation_thread_.join();
     receive_state();
   }

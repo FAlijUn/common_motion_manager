@@ -26,6 +26,8 @@ class Model;
 
 namespace robot_motion_hardware
 {
+class MujocoStatePublisher;
+
 class MujocoHardware final : public hardware_interface::SystemInterface
 {
 public:
@@ -47,7 +49,8 @@ public:
   hardware_interface::return_type read(const rclcpp::Time& time, const rclcpp::Duration& period) override;
   hardware_interface::return_type write(const rclcpp::Time& time, const rclcpp::Duration& period) override;
 
-  // Single consumer. A frame stays valid until the next successful acquisition.
+  // Inactive host only. The publisher owns the read slot from activation until stop().
+  // Consume the frame before the next acquisition or activation.
   const robot_mujoco_interfaces::msg::MujocoState* try_acquire_mujoco_state() noexcept;
 
 private:
@@ -82,6 +85,7 @@ private:
   std::optional<robot_common::TripleBuffer<HardwareState>> state_buffer_;
   std::optional<robot_common::TripleBuffer<HardwareCommand>> command_buffer_;
   std::optional<robot_common::TripleBuffer<robot_mujoco_interfaces::msg::MujocoState>> mujoco_state_buffer_;
+  std::unique_ptr<MujocoStatePublisher> state_publisher_;
   std::uint64_t state_sequence_{};
   std::atomic<bool> failed_{ false };
   std::jthread simulation_thread_;

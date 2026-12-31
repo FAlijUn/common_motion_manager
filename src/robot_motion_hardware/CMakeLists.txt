@@ -34,14 +34,14 @@ target_include_directories(${PROJECT_NAME} PUBLIC
 target_link_libraries(${PROJECT_NAME} PUBLIC robot_config::robot_config robot_model_interface::robot_model_interface rclcpp::rclcpp
   PRIVATE tinyxml2::tinyxml2)
 
-add_library(mujoco_hardware SHARED src/mujoco_hardware.cpp)
+add_library(mujoco_hardware SHARED src/mujoco_hardware.cpp src/mujoco_state_publisher.cpp)
 target_compile_features(mujoco_hardware PUBLIC cxx_std_20)
 target_include_directories(mujoco_hardware PUBLIC
   $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>
   $<INSTALL_INTERFACE:include>)
 target_link_libraries(mujoco_hardware
   PUBLIC hardware_interface::hardware_interface rclcpp::rclcpp robot_common::robot_common hardware_frames
-    robot_mujoco_interfaces::robot_mujoco_interfaces__rosidl_generator_cpp
+    robot_mujoco_interfaces::robot_mujoco_interfaces__rosidl_typesupport_cpp
   PRIVATE pluginlib::pluginlib robot_mujoco_model::robot_mujoco_model urdf::urdf Threads::Threads)
 set_target_properties(mujoco_hardware PROPERTIES INSTALL_RPATH "$<TARGET_FILE_DIR:mujoco::mujoco>")
 pluginlib_export_plugin_description_file(hardware_interface mujoco_hardware.xml)
@@ -58,6 +58,7 @@ if(BUILD_TESTING)
   target_link_libraries(test_hardware_frames hardware_frames robot_common::robot_common)
 
   ament_add_gtest(test_mujoco_hardware test/test_mujoco_hardware.cpp)
+  set_tests_properties(test_mujoco_hardware PROPERTIES ENVIRONMENT "ROS_LOCALHOST_ONLY=1;ROS_DOMAIN_ID=94")
   target_link_libraries(test_mujoco_hardware ${PROJECT_NAME} mujoco_hardware hardware_interface::hardware_interface
     robot_mujoco_model::robot_mujoco_model rclcpp::rclcpp)
 endif()
