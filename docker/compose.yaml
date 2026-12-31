@@ -1,0 +1,23 @@
+name: common_motion_manager
+services:
+  control:
+    build: .
+    image: control-framework-dev:humble-cu132
+    container_name: common_motion_manager
+    stdin_open: true
+    tty: true
+    privileged: true
+    runtime: nvidia
+    network_mode: host
+    ipc: host
+    working_dir: /workspace
+    environment:
+      DISPLAY: ${DISPLAY:-:0}
+      RVIZ_GPU: ${RVIZ_GPU:-nvidia}
+      NVIDIA_VISIBLE_DEVICES: all
+      NVIDIA_DRIVER_CAPABILITIES: all
+      LD_LIBRARY_PATH: /usr/local/cuda/lib64:/usr/local/nvidia/lib:/usr/local/nvidia/lib64
+    volumes:
+      - ../src:/workspace
+      - /tmp/.X11-unix:/tmp/.X11-unix:rw
+    command: ["bash"]
