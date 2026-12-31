@@ -50,15 +50,15 @@ void read_trajectory(const YAML::Node& settings, const std::string& context, Con
     const auto name = mode.as<std::string>("");
     if(name == "direct")
     {
-      config.control_mode = ControlMode::kDirect;
+      config.control_mode = robot_common::ControlMode::kDirect;
     }
     else if(name == "ruckig")
     {
-      config.control_mode = ControlMode::kRuckig;
+      config.control_mode = robot_common::ControlMode::kRuckig;
     }
     else if(name == "jtc")
     {
-      config.control_mode = ControlMode::kJtc;
+      config.control_mode = robot_common::ControlMode::kJtc;
     }
     else
     {
@@ -332,15 +332,16 @@ ControllerConfig ConfigLoad::load_controller_config(const std::string& controlle
   if(document["defaults"]) read_settings(document["defaults"], "defaults");
   read_settings(controller, controller_name);
   const auto& trajectory = config.trajectory;
-  if(config.control_mode == ControlMode::kJtc && trajectory.duration <= 0)
+  if(config.control_mode == robot_common::ControlMode::kJtc && trajectory.duration <= 0)
   {
-    throw std::invalid_argument(context + ": jtc requires trajectory.duration");
+    throw std::invalid_argument(context + ": default jtc mode requires trajectory.duration");
   }
-  if(config.control_mode == ControlMode::kRuckig && config.max_velocity <= 0)
+  const bool needs_limits = config.control_mode == robot_common::ControlMode::kRuckig || trajectory.has_ruckig_limits();
+  if(needs_limits && config.max_velocity <= 0)
   {
     throw std::invalid_argument(context + ": ruckig requires a positive group max_velocity");
   }
-  if(config.control_mode == ControlMode::kRuckig &&
+  if(needs_limits &&
      (trajectory.max_velocity.empty() || trajectory.max_acceleration.empty() || trajectory.max_jerk.empty()))
   {
     throw std::invalid_argument(context + ": ruckig requires trajectory.max_velocity, max_acceleration and max_jerk");

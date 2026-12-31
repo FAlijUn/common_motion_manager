@@ -33,7 +33,8 @@ auto home = factory.create("home", R"({"groups":["left_arm","right_arm"]})", res
 - [joint_command_controller_config.yaml](../../robot_config/config/unitree_g1/joint_command_controller_config.yaml) 定义控制器的关节顺序、指令限幅和轨迹模式。轨迹插值由各组的 `JointCommandController` 负责。
 - [home.yaml](config/unitree_g1/home.yaml) 的 `home.stages` 定义上下半身分组。可选的 `home.groups` 进一步筛选关节组，筛选后没有关节的阶段会自动跳过。`home.targets` 按组名和关节名定义目标位置、刚度、阻尼和可选前馈力矩。默认全身回位，无手和橡胶手使用 29 个关节，灵巧手使用 43 个关节。目标和增益仅用于仿真，未做实机标定。
 - 创建任务时会按装配后的 URDF 和控制器配置校验选中组的关节完整性、限位和增益。未知组、重复组、缺少部分关节或没有可执行的组都会报错。
-- 默认要求每个关节的位置误差不超过 0.06 rad、速度绝对值不超过 0.08 rad/s，每个阶段均需连续保持 0.2 s。两个阶段共用 8 s 总时限。计时使用传入的任务周期。
+- `home.control_mode` 仅支持 `ruckig`（默认）和 `jtc`。所有组共用此模式，等待组以任务开始时采集的位置为目标，进入所属阶段后改用回零目标。`home.stages.<stage>.groups` 列出关节组，上下半身的 `minimum_duration` 默认各为 3 秒。Ruckig 将它作为最短时间，受运动约束影响可能更长。JTC 将它作为三次插值的固定时长，必须大于零。旧版列表形式没有时长字段，仅适用于 Ruckig。
+- 默认要求每个关节的位置误差不超过 0.06 rad、速度绝对值不超过 0.08 rad/s，每个阶段均需连续保持 0.2 s。两个阶段共用 15 s 总时限。计时使用传入的任务周期。
 
 ## 只让双臂回位
 

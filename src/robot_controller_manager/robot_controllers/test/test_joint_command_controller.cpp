@@ -115,7 +115,7 @@ TEST_F(JointCommandController, ChainedFrameDrivesHardwareOnceAndExpires)
   auto controller = create("left_arm_controller");
   ASSERT_EQ(controller->configure().id(), State::PRIMARY_STATE_INACTIVE);
   auto refs = controller->export_reference_interfaces();
-  ASSERT_EQ(refs.size(), 35u);
+  ASSERT_EQ(refs.size(), 37u);
   hardware.import_controller_reference_interfaces("left_arm_controller", refs);
   activate(*controller, hardware);
   hardware.make_controller_reference_interfaces_available("left_arm_controller");

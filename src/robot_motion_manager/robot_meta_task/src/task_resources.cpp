@@ -74,6 +74,8 @@ void TaskResources::zero_pending_targets()
 {
   for(std::size_t i = 0; i < pending_count_; ++i)
   {
+    pending_[i].control_mode = robot_common::ControlMode::kDirect;
+    pending_[i].minimum_duration = 0.0;
     for(auto& joint : pending_[i].joints)
     {
       joint.position = joint.velocity = joint.effort = joint.kp = joint.kd = 0.0;

@@ -24,7 +24,11 @@ controller_interface::CallbackReturn JointCommandController::on_init()
   try
   {
     config_ = robot_config::ConfigLoad::load_controller_config(get_node()->get_name());
-    generator_ = TrajectoryGenerator::create(config_);
+    if(config_.trajectory.has_ruckig_limits())
+    {
+      ruckig_ = TrajectoryGenerator::create(config_, robot_common::ControlMode::kRuckig);
+    }
+    jtc_ = TrajectoryGenerator::create(config_, robot_common::ControlMode::kJtc);
     limits_ = { config_.max_position, config_.max_velocity, config_.max_effort, config_.max_kp, config_.max_kd };
     return controller_interface::CallbackReturn::SUCCESS;
   }
@@ -38,11 +42,8 @@ controller_interface::CallbackReturn JointCommandController::on_init()
 controller_interface::CallbackReturn JointCommandController::on_configure(const rclcpp_lifecycle::State&)
 {
   targets_.resize(config_.joints.size());
-  if(generator_)
-  {
-    motion_.resize(config_.joints.size());
-  }
-  reference_interfaces_.assign(config_.joints.size() * robot_motion_hardware::kCommandFields.size(), kUnset);
+  motion_.resize(config_.joints.size());
+  reference_interfaces_.assign(config_.joints.size() * robot_motion_hardware::kCommandFields.size() + 2, kUnset);
   return controller_interface::CallbackReturn::SUCCESS;
 }
 
@@ -61,10 +62,6 @@ controller_interface::InterfaceConfiguration JointCommandController::command_int
 
 controller_interface::InterfaceConfiguration JointCommandController::state_interface_configuration() const
 {
-  if(!generator_)
-  {
-    return { controller_interface::interface_configuration_type::NONE };
-  }
   controller_interface::InterfaceConfiguration result{ controller_interface::interface_configuration_type::INDIVIDUAL };
   for(const auto& joint : config_.joints)
   {
@@ -82,6 +79,8 @@ std::vector<hardware_interface::CommandInterface> JointCommandController::on_exp
   {
     refs.emplace_back(get_node()->get_name(), config.names[i], &reference_interfaces_[i]);
   }
+  refs.emplace_back(get_node()->get_name(), "control_mode", &reference_interfaces_[config.names.size()]);
+  refs.emplace_back(get_node()->get_name(), "minimum_duration", &reference_interfaces_[config.names.size() + 1]);
   return refs;
 }
 
@@ -113,11 +112,49 @@ controller_interface::return_type JointCommandController::update_reference_from_
   return controller_interface::return_type::ERROR;
 }
 
+bool JointCommandController::read_trajectory_options()
+{
+  // Unwritten group fields inherit the YAML default on each new joint frame.
+  const auto offset = command_interfaces_.size();
+  const double mode = reference_interfaces_[offset];
+  const double duration = reference_interfaces_[offset + 1];
+  const double requested = std::bit_cast<std::uint64_t>(mode) == kUnsetBits ?
+                               static_cast<double>(config_.control_mode) : mode;
+  minimum_duration_ = std::bit_cast<std::uint64_t>(duration) == kUnsetBits ? 0.0 : duration;
+  if(!std::isfinite(minimum_duration_) || minimum_duration_ < 0)
+  {
+    return false;
+  }
+
+  TrajectoryGenerator* next = nullptr;
+  if(requested == static_cast<double>(robot_common::ControlMode::kRuckig))
+  {
+    if(!ruckig_) return false;
+    next = ruckig_.get();
+  }
+  else if(requested == static_cast<double>(robot_common::ControlMode::kJtc))
+  {
+    if(minimum_duration_ == 0.0) minimum_duration_ = config_.trajectory.duration;
+    if(minimum_duration_ <= 0.0) return false;
+    next = jtc_.get();
+  }
+  else if(requested != static_cast<double>(robot_common::ControlMode::kDirect))
+  {
+    return false;
+  }
+  if(next != generator_)
+  {
+    if(generator_) generator_->reset();
+    generator_ = next;
+  }
+  return true;
+}
+
 controller_interface::return_type JointCommandController::update_and_write_commands(const rclcpp::Time&,
                                                                                     const rclcpp::Duration& period)
 {
   const double dt = period.seconds();
-  if(dt < 0 || command_interfaces_.size() != reference_interfaces_.size())
+  if(dt < 0 || command_interfaces_.size() + 2 != reference_interfaces_.size())
   {
     clear_commands();
     return controller_interface::return_type::ERROR;
@@ -125,9 +162,15 @@ controller_interface::return_type JointCommandController::update_and_write_comma
   // Consume a full frame once. Repeated identical frames refresh the watchdog, stale references do not.
   const bool fresh = std::any_of(reference_interfaces_.begin(), reference_interfaces_.end(),
                                  [](double value) { return std::bit_cast<std::uint64_t>(value) != kUnsetBits; });
-  const bool first_frame = !tracking_;
+  const bool seed_motion = !tracking_ || !generator_;
   if(fresh)
   {
+    if(!read_trajectory_options())
+    {
+      clear_commands();
+      RCLCPP_ERROR(get_node()->get_logger(), "Invalid group mode, duration or missing trajectory limits");
+      return controller_interface::return_type::ERROR;
+    }
     std::size_t i = 0;
     for(auto& target : targets_)
     {
@@ -165,7 +208,7 @@ controller_interface::return_type JointCommandController::update_and_write_comma
     RCLCPP_WARN(get_node()->get_logger(), "Command timeout, cleared joint group");
     return controller_interface::return_type::OK;
   }
-  if(generator_ && !advance_trajectory(dt, first_frame))
+  if(generator_ && !advance_trajectory(dt, seed_motion))
   {
     clear_commands();
     RCLCPP_ERROR(get_node()->get_logger(), "Invalid state, infeasible trajectory or joint command limit exceeded");
@@ -207,7 +250,7 @@ bool JointCommandController::advance_trajectory(double dt, bool first_frame)
       motion_[i] = { state_interfaces_[2 * i].get_value(), state_interfaces_[2 * i + 1].get_value(), 0.0 };
     }
   }
-  if(!generator_->update(dt, targets_, motion_))
+  if(!generator_->update(dt, targets_, motion_, minimum_duration_))
   {
     return false;
   }
@@ -222,6 +265,7 @@ void JointCommandController::clear_commands()
   if(generator_)
   {
     generator_->reset();
+    generator_ = nullptr;
   }
   tracking_ = false;
   ramp_time_ = 0;

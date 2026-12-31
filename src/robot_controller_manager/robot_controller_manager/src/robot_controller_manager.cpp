@@ -202,6 +202,8 @@ bool RobotControllerManager::initialize_controllers(const robot_config::RobotCon
       {
         info.target_joints = std::move(settings.joints);
         info.command_timeout = settings.command_timeout;
+        info.supports_ruckig = settings.trajectory.has_ruckig_limits();
+        info.jtc_duration = settings.trajectory.duration;
       }
       controllers_.emplace(group.controller, std::move(info));
       if(group.activate_on_start)

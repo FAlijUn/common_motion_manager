@@ -1,8 +1,13 @@
 # 各控制器可在 joints 同级覆盖公共参数。时间单位为秒。
 defaults:
-  control_mode: direct  # direct、ruckig 或 jtc
-  # Ruckig 示例见 left_arm_controller，JTC 示例见 waist_controller。
-  # 启用时取消对应组内 control_mode 和整个 trajectory 配置块的注释。
+  # control_mode 是关节组默认模式（direct、ruckig 或 jtc）。上层可随每帧目标覆盖，省略时恢复配置值。
+  control_mode: direct
+  # 即使默认直通也预先配置 Ruckig，供 Home 等任务运行时切换。以下为 G1 仿真值。
+  trajectory:
+    # duration: 3.0        # 仅默认模式为 jtc 时必填。Home 自行指定阶段时长。
+    max_velocity: 1.5      # rad/s
+    max_acceleration: 3.0  # rad/s²
+    max_jerk: 12.0         # rad/s³
   # 轨迹执行期间，上层需在 command_timeout 到期前重发完整目标，相同目标不会重启轨迹。
   command_timeout: 0.1
   ramp_duration: 0.1
@@ -33,10 +38,6 @@ right_leg_controller:
     - right_ankle_roll_joint
 
 waist_controller:
-  # JTC 示例：腰部三个关节用三次样条插值，在 0.5 秒内到达目标。
-  # control_mode: jtc
-  # trajectory:
-  #   duration: 0.5  # 单段轨迹时长，单位为秒，必须大于 0
   joints:
     - waist_yaw_joint
     - waist_roll_joint

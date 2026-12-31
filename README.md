@@ -18,7 +18,7 @@
 | --- | --- |
 | 改变回位顺序 | 编辑 [Home 行为树](src/robot_motion_manager/robot_meta_task/xml/home/home.xml)，组合上下半身子树 |
 | 从 29 个关节切换到 43 个关节 | 在 [机器人配置](src/robot_config/config/robot_config.yaml) 中选择双灵巧手，复用同一份本体 URDF |
-| 给不同关节组设置轨迹算法 | 在 [控制器配置](src/robot_config/config/unitree_g1/joint_command_controller_config.yaml) 中选择直通、Ruckig 或 JTC 插值 |
+| 给不同关节组设置轨迹算法 | 在 [控制器配置](src/robot_config/config/unitree_g1/joint_command_controller_config.yaml) 中设置直通、Ruckig 或 JTC 默认模式，上层可按组逐帧覆盖 |
 | 增加一个可调用的任务 | 向 [TaskFactory](src/robot_motion_manager/robot_meta_task/include/robot_meta_task/task_factory.hpp) 注册创建函数，复用同一个 Action 入口 |
 
 ## 快速开始
@@ -26,7 +26,7 @@
 以下示例在 **无图形窗口的 MuJoCo 仿真** 中运行。G1 先让双腿和腰部回位，同时保持双臂的初始姿态。下半身稳定后，双臂开始回位，双腿和腰部继续接收保持目标。
 
 > [!IMPORTANT]
-> 仓库默认使用浮动基座，当前没有自主平衡控制器。运行此示例前，请将 [robot_config.yaml](src/robot_config/config/robot_config.yaml) 中的 `robot.base_type` 改为 `fixed`，再按下文构建，以固定基座模拟骨盆支撑。Home 成功后停止刷新目标，持续保持姿态需要后续控制器接管。
+> 当前没有自主平衡控制器。运行此示例前，请确认 [robot_config.yaml](src/robot_config/config/robot_config.yaml) 中的 `robot.base_type` 为 `fixed`，再按下文构建，以固定基座模拟骨盆支撑。Home 成功后停止刷新目标，持续保持姿态需要后续控制器接管。
 
 ### 1. 准备环境
 
@@ -163,8 +163,8 @@ ros2 launch robot_motion_mujoco display.launch.py
 ## 开发指南
 
 - **增加任务**　参考 [Home 注册实现](src/robot_motion_manager/robot_meta_task/plugin/src/home/home.cpp)，通过 `register_task(name, creator)` 注册创建函数，在 [RobotTaskManager](src/robot_motion_manager/robot_task_manager/src/robot_task_manager.cpp) 初始化时装入工厂。每次请求创建一个新的 `TaskRunner`。
-- **调整目标与到位判定**　编辑 [home.yaml](src/robot_motion_manager/robot_meta_task/config/unitree_g1/home.yaml)。默认两个阶段分别需要连续稳定 0.2 秒，共用 8 秒超时。
-- **调整控制器**　[robot_groups.yaml](src/robot_config/config/unitree_g1/robot_groups.yaml) 管理控制器实例、插件和启动选择。[关节控制器配置](src/robot_config/config/unitree_g1/joint_command_controller_config.yaml) 提供 Ruckig 和 JTC 参数示例。
+- **调整目标与到位判定**　编辑 [home.yaml](src/robot_motion_manager/robot_meta_task/config/unitree_g1/home.yaml)。`home.control_mode` 可选 `ruckig` 或 `jtc`。上下半身每阶段默认最短 3 秒，需连续稳定 0.2 秒，共用 15 秒超时。
+- **调整控制器**　[robot_groups.yaml](src/robot_config/config/unitree_g1/robot_groups.yaml) 管理控制器实例、插件和启动选择。[关节控制器配置](src/robot_config/config/unitree_g1/joint_command_controller_config.yaml) 设置默认模式和 Ruckig 运动约束。
 
 在工作区根目录运行任务与 Action 集成测试。
 

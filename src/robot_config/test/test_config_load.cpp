@@ -268,23 +268,24 @@ TEST_F(ConfigFile, ReadsTrajectoryModesAndPerJointLimits)
   control_mode: ruckig
   trajectory: {max_velocity: 2, max_acceleration: 4, max_jerk: 10}
 arm: {joints: [j2, j1], trajectory: {max_velocity: [1.5, 1]}}
-waist: {joints: [w], control_mode: jtc, trajectory: {duration: 0.5}}
 leg: {joints: [k], control_mode: direct}
+waist: {joints: [w], control_mode: jtc, trajectory: {duration: 0.5}}
 )");
   const auto arm = robot_config::ConfigLoad::load_controller_config("arm", path);
-  EXPECT_EQ(arm.control_mode, robot_config::ControlMode::kRuckig);
+  EXPECT_EQ(arm.control_mode, robot_common::ControlMode::kRuckig);
   EXPECT_EQ(arm.trajectory.max_velocity, (std::vector<double>{1.5, 1.0}));
   EXPECT_EQ(arm.trajectory.max_acceleration, (std::vector<double>{4.0, 4.0}));
   EXPECT_EQ(arm.trajectory.max_jerk, (std::vector<double>{10.0, 10.0}));
   const auto waist = robot_config::ConfigLoad::load_controller_config("waist", path);
-  EXPECT_EQ(waist.control_mode, robot_config::ControlMode::kJtc);
+  EXPECT_EQ(waist.control_mode, robot_common::ControlMode::kJtc);
   EXPECT_DOUBLE_EQ(waist.trajectory.duration, 0.5);
-  EXPECT_EQ(robot_config::ConfigLoad::load_controller_config("leg", path).control_mode, robot_config::ControlMode::kDirect);
+  EXPECT_TRUE(robot_config::ConfigLoad::load_controller_config("leg", path).trajectory.has_ruckig_limits());
+  EXPECT_EQ(robot_config::ConfigLoad::load_controller_config("leg", path).control_mode, robot_common::ControlMode::kDirect);
 }
 
 TEST_F(ConfigFile, RejectsInvalidTrajectorySettings)
 {
-  for(const std::string entry : {"unknown", "jtc", "jtc, trajectory: {duration: 0}",
+  for(const std::string entry : {"unknown", "jtc", "direct, trajectory: {max_velocity: 1}",
                                  "ruckig, trajectory: {max_velocity: 1, max_acceleration: 2}",
                                  "ruckig, trajectory: {max_velocity: 1, max_acceleration: -2, max_jerk: 5}",
                                  "ruckig, trajectory: {max_velocity: [1], max_acceleration: 2, max_jerk: 5}",

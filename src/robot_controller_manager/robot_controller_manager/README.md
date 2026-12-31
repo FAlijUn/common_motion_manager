@@ -73,6 +73,7 @@ if(state && !state->is_stale(std::chrono::milliseconds(100)))
 
 - 同一任务线程的节点分别调用 `resources.add_motion_target(target)`，每次添加一个组。每组按模板顺序提供全部关节，
   每个关节填写 `position`、`velocity`、`effort`（前馈力矩）、`kp` 和 `kd`。
+  可选的组级 `control_mode` 和 `minimum_duration` 与关节指令在同一帧传递。新帧省略模式时使用该组 YAML 默认值。
 - 宿主在一次 tick 后调用一次 `resources.publish()`，将所有组作为一帧提交。无论发布成功还是被拒绝，都会清空暂存目标。
   运行中的 Home 取消或失败时，仍需发布节点暂存的清零指令。仅在需要丢弃整帧时调用 `resources.clear_motion_targets()`。
 - 未连接、空帧、未知或重复的组、关节缺失或顺序错误、非有限数值和负增益会返回 `false`，不会覆盖待消费的有效帧。

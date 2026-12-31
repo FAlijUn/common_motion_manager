@@ -33,6 +33,8 @@ private:
   struct Group
   {
     bool selected{};
+    std::optional<robot_common::ControlMode> control_mode;
+    double minimum_duration{};
     std::vector<robot_motion_hardware::JointCommand> commands;
   };
 
@@ -45,6 +47,8 @@ private:
   struct Binding
   {
     double timeout;
+    bool supports_ruckig;
+    double jtc_duration;
     std::vector<hardware_interface::LoanedCommandInterface> references;
   };
 

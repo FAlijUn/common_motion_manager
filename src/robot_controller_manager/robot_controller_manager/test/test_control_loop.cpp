@@ -346,8 +346,10 @@ protected:
         const auto commands = controller->command_interface_configuration().names;
         const auto references = manager.resource_manager_->get_controller_reference_interface_names(name);
         EXPECT_EQ(entry.reference_interfaces, references);
-        ASSERT_EQ(references.size(), commands.size());
-        for(std::size_t i = 0; i < references.size(); ++i)
+        ASSERT_EQ(references.size(), commands.size() + 2);
+        EXPECT_EQ(references[commands.size()], name + "/control_mode");
+        EXPECT_EQ(references.back(), name + "/minimum_duration");
+        for(std::size_t i = 0; i < commands.size(); ++i)
         {
           EXPECT_EQ(references[i], name + "/" + commands[i]);
           EXPECT_TRUE(manager.resource_manager_->command_interface_exists(references[i]));
@@ -706,6 +708,14 @@ TEST_F(ControlLoopTest, MalformedTargetsDoNotReplacePendingCommands)
   targets.at(0).joints.at(0).position = 0.2;
   ASSERT_TRUE(publish());
   targets[0].joints[0].position = -0.1;
+  targets[0].minimum_duration = -1;
+  EXPECT_FALSE(publish());
+  targets[0].minimum_duration = 0;
+  targets[0].control_mode = robot_common::ControlMode::kJtc;
+  EXPECT_FALSE(publish());  // Neither a per-frame duration nor a configured JTC duration.
+  targets[0].control_mode = static_cast<robot_common::ControlMode>(55);
+  EXPECT_FALSE(publish());
+  targets[0].control_mode.reset();
   EXPECT_FALSE(task.publish());
   task.add_motion_target(targets[0]);
   task.add_motion_target(targets[0]);
@@ -763,7 +773,7 @@ TEST_F(ControlLoopTest, TargetBufferRespectsExistingLoansAndDropsExpiredSnapshot
 {
   ControllerInfo arm{ "arm", "test" };
   ControllerInfo leg{ "leg", "test" };
-  std::array<double, 5> arm_values{}, leg_values{};
+  std::array<double, 7> arm_values{}, leg_values{};
   const auto register_group = [&](ControllerInfo& group, auto& values, double timeout) {
     group.target_joints = { "joint" };
     group.command_timeout = timeout;
@@ -773,6 +783,12 @@ TEST_F(ControlLoopTest, TargetBufferRespectsExistingLoansAndDropsExpiredSnapshot
       references.emplace_back(group.name, std::string("joint/") + field.name, &values.at(references.size()));
       group.reference_interfaces.push_back(references.back().get_name());
     }
+    for(const auto* field : { "control_mode", "minimum_duration" })
+    {
+      references.emplace_back(group.name, field, &values.at(references.size()));
+      group.reference_interfaces.push_back(references.back().get_name());
+    }
+    group.supports_ruckig = true;
     resources().import_controller_reference_interfaces(group.name, references);
     resources().make_controller_reference_interfaces_available(group.name);
   };
@@ -790,6 +806,8 @@ TEST_F(ControlLoopTest, TargetBufferRespectsExistingLoansAndDropsExpiredSnapshot
   auto targets = buffer.layout();
   ASSERT_EQ(targets.size(), 2u);
   targets[0].joints.at(0) = { "joint", 0.2, -0.3, 0.4, 5.0, 0.6 };
+  targets[0].control_mode = robot_common::ControlMode::kRuckig;
+  targets[0].minimum_duration = 2.5;
   targets[1].joints.at(0).position = 0.1;
   ASSERT_TRUE(buffer.publish(targets));
   std::this_thread::sleep_for(std::chrono::milliseconds(3));
@@ -798,7 +816,12 @@ TEST_F(ControlLoopTest, TargetBufferRespectsExistingLoansAndDropsExpiredSnapshot
   EXPECT_DOUBLE_EQ(leg_values[0], 0.0);
   ASSERT_TRUE(buffer.publish({ targets[0] }));
   buffer.apply_pending();
-  EXPECT_EQ(arm_values, (std::array<double, 5>{ 0.2, -0.3, 0.4, 5.0, 0.6 }));
+  EXPECT_EQ(arm_values, (std::array<double, 7>{ 0.2, -0.3, 0.4, 5.0, 0.6, 1.0, 2.5 }));
+  targets[0].control_mode = robot_common::ControlMode::kJtc;
+  ASSERT_TRUE(buffer.publish({ targets[0] }));
+  buffer.apply_pending();
+  EXPECT_DOUBLE_EQ(arm_values[5], 2.0);
+  EXPECT_DOUBLE_EQ(arm_values[6], 2.5);
   buffer.close();
   check_claims(false);
 }

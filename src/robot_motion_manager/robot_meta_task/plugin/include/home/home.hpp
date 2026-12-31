@@ -10,10 +10,17 @@ namespace robot_meta_task
 {
 class TaskFactory;
 
+struct HomeStage
+{
+  std::vector<std::string> groups;
+  std::chrono::nanoseconds minimum_duration{};
+};
+
 struct HomePose
 {
+  robot_common::ControlMode control_mode{robot_common::ControlMode::kRuckig};
   std::map<std::string, JointGroupTarget> groups;
-  std::map<std::string, std::vector<std::string>> stages;
+  std::map<std::string, HomeStage> stages;
   double position_tolerance{};
   double velocity_tolerance{};
   std::chrono::nanoseconds settle_time{};

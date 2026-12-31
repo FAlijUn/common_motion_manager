@@ -1,14 +1,21 @@
 # G1 仿真预备姿态，需在骨盆有支撑时执行。位置单位 rad，速度单位 rad/s，时间单位 s。
 # 各关节的目标速度为零。effort 为可选前馈力矩，单位 N·m，默认零。
 home:
+  # 运动组和等待组使用同一轨迹模式，可选 ruckig 或 jtc。等待组以回零开始时的位置为目标。
+  control_mode: ruckig
   position_tolerance: 0.06
   velocity_tolerance: 0.08
   settle_time: 0.2
-  timeout: 8.0
+  timeout: 15.0
   # 各阶段的执行顺序由 xml/home/home.xml 决定。timeout 为整棵树的总时限。
   stages:
-    lower_body: [left_leg, right_leg, waist]
-    upper_body: [left_arm, right_arm, left_hand, right_hand]
+    # minimum_duration 单位为秒。ruckig 使用最短时长，jtc 使用固定插值时长且必须大于 0。
+    lower_body:
+      minimum_duration: 3.0
+      groups: [left_leg, right_leg, waist]
+    upper_body:
+      minimum_duration: 3.0
+      groups: [left_arm, right_arm, left_hand, right_hand]
   # 默认执行所有阶段。可选 groups 仅激活指定关节组，空阶段会跳过。
   # groups: [left_arm, right_arm]
   targets:

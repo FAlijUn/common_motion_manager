@@ -76,9 +76,12 @@ void JointMotion::capture_positions(std::span<JointTarget> targets) const
   }
 }
 
-void JointMotion::command(std::span<const JointTarget> targets)
+void JointMotion::command(std::span<const JointTarget> targets, std::optional<robot_common::ControlMode> control_mode,
+                          double minimum_duration)
 {
   check_targets(targets);
+  target_.control_mode = control_mode;
+  target_.minimum_duration = minimum_duration;
   for(std::size_t i = 0; i < targets.size(); ++i)
   {
     auto& command = target_.joints[i];
@@ -95,6 +98,8 @@ void JointMotion::command(std::span<const JointTarget> targets)
 void JointMotion::clear()
 {
   check_connection();
+  target_.control_mode = robot_common::ControlMode::kDirect;
+  target_.minimum_duration = 0.0;
   for(auto& command : target_.joints)
   {
     command.position = command.velocity = command.effort = command.kp = command.kd = 0.0;

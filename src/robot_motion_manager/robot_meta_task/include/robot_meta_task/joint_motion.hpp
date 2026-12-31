@@ -4,6 +4,7 @@
 
 #include <chrono>
 #include <cstddef>
+#include <optional>
 #include <span>
 #include <string>
 #include <vector>
@@ -33,7 +34,8 @@ public:
   JointMotion(TaskResources& resources, const JointGroupTarget& group,
               std::chrono::steady_clock::duration state_timeout = std::chrono::milliseconds(100));
   void capture_positions(std::span<JointTarget> targets) const;
-  void command(std::span<const JointTarget> targets);
+  void command(std::span<const JointTarget> targets,
+               std::optional<robot_common::ControlMode> control_mode = std::nullopt, double minimum_duration = 0.0);
   void clear();
   bool settled(std::span<const JointTarget> targets, double position_tolerance, double velocity_tolerance) const;
 

@@ -23,6 +23,8 @@ struct ControllerInfo
   // Joint target layout for controllers accepting task commands.
   std::vector<std::string> target_joints{};
   double command_timeout{};
+  bool supports_ruckig{};
+  double jtc_duration{};
 
   bool has_assigned_interfaces() const noexcept
   {
