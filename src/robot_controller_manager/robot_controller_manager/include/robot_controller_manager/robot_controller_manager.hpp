@@ -17,7 +17,6 @@
 #include <atomic>
 #include <map>
 #include <memory>
-#include <mutex>
 #include <optional>
 #include <string>
 #include <thread>
@@ -46,7 +45,7 @@ public:
 
   // Task thread only. Submission never waits for a control cycle. Rejection returns ID zero.
   [[nodiscard]] ControllerSwitchResult switch_controllers(const ControllerSwitchRequest& request);
-  // No result for a rejected, unknown or expired request. Poll from later task ticks.
+  // The latest accepted ID stays queryable until the next successful submission.
   [[nodiscard]] std::optional<ControllerSwitchResult> switch_result(std::uint64_t request_id) const;
 
   // Obtain on the host thread after start(). Each restart creates fresh channels for one task thread.
@@ -71,8 +70,6 @@ private:
   {
     std::atomic<LoopPhase> phase{ LoopPhase::kStopped };
     std::atomic<bool> stop_requested{ false };
-    // Serializes task-side lifecycle reads with the start of teardown, never with update().
-    std::mutex switch_validation_mutex;
     // Startup belongs to the host until it hands cleanup over to the control thread.
     std::atomic<std::thread::id> owner{};
   };
@@ -85,6 +82,26 @@ private:
     std::vector<ControllerInfo*> next_active_controllers;
     // Read once for both dependency ordering and the resource conflict check.
     std::map<const ControllerInfo*, controller_interface::InterfaceConfiguration> command_configs;
+  };
+
+  enum class SwitchState
+  {
+    kIdle,
+    kPreparing,
+    kPending,
+    kExecuting,
+    kSucceeded,
+    kFailed,
+    kStopped
+  };
+  static_assert(std::atomic<SwitchState>::is_always_lock_free);
+
+  struct SwitchSlot
+  {
+    // The task side owns the plan except between publishing kPending and receiving a terminal state.
+    std::atomic<SwitchState> state{ SwitchState::kIdle };
+    std::atomic<std::uint64_t> request_id{};
+    ControllerSwitchPlan plan;
   };
 
   enum class HardwareOperation
@@ -115,6 +132,7 @@ private:
   bool build_switch_order(const ControllerSwitchRequest& request, ControllerSwitchPlan& plan, std::string& error);
   bool prepare_switch_plan(const ControllerSwitchRequest& request, ControllerSwitchPlan& plan, std::string& error);
   bool validate_switch_interfaces(const ControllerSwitchPlan& plan, std::string& error) const;
+  void process_switch_request() noexcept;
   bool set_controllers_active(const std::vector<std::string>& names, bool active);
   bool register_reference_interfaces(ControllerInfo& info);
   bool unregister_reference_interfaces(ControllerInfo& info) noexcept;
@@ -147,6 +165,7 @@ private:
   std::vector<std::string> initial_active_controllers_;
   // Non-owning pointers in activation order. controllers_ is cleared only after all are removed.
   std::vector<ControllerInfo*> active_controllers_;
+  SwitchSlot switch_slot_;
   std::shared_ptr<MotionTargetBuffer> motion_targets_;
   std::vector<std::string> state_joint_names_;
   std::shared_ptr<RobotStateBuffer> robot_state_;

@@ -259,9 +259,11 @@ return deactivate_controllers(lower);
 `switch_controllers(request)` 接收同一次切换中需要激活和停用的控制器实例名，立即返回结果快照。
 `request_id == 0` 表示提交被拒绝，调用方可读取 `message`，无需继续查询。
 
-接入切换执行逻辑后，任务线程可在后续 tick 调用 `switch_result(request_id)` 查询已受理请求。
+受理后返回非零 `request_id` 和 `kPending`。任务线程可在后续 tick 调用 `switch_result(request_id)` 查询。
 `kPending` 和 `kRunning` 表示尚未结束，`kSucceeded` 和 `kFailed` 为终态。
-查询返回 `std::nullopt` 表示没有对应记录，不应将其当作等待中的请求。
+同一时刻只允许一个请求待处理或执行。忙时拒绝新请求，不覆盖原计划。
+终态可重复查询，直到下一次受理成功。被拒绝的提交不影响前一次结果。
+ID 为零、未知或已过期时返回 `std::nullopt`。同一管理器重启后继续分配新的 ID。
 
 提交时，管理器先检查运行状态，再由任务线程调用 `prepare_switch_plan()`，其中先执行 `validate_switch_request()`。
 激活和停用名单至少有一项，实例名必须非空、已加载、没有重复且不能同时出现在两个名单中。
@@ -294,10 +296,15 @@ return deactivate_controllers(lower);
 `ALL` 仅在模拟申领时按当时可用的接口展开，不会自动依赖尚未激活的提供者。
 需要固定级联关系时请显式声明引用。预检不会预留接口，实际交接时仍需处理申领失败。
 
-当前尚未接入运行时切换执行逻辑。通过接口检查后仍返回
-`kFailed` 和 `Runtime controller switching is not enabled`，查询返回 `std::nullopt`。
-控制循环不处理切换请求。后续使用 `realtime_tools` 传递请求和结果时，需要单独评估生命周期回调、
-接口申领和释放的耗时。500 Hz 循环的整个周期预算为 2 ms。
+任务线程在单个槽位中准备计划，通过原子状态的 release/acquire 操作与控制线程交接所有权。
+提交时用 CAS 独占槽位进入 `kPreparing`，校验失败会恢复之前的状态。停机先禁止新请求，
+仅在退出清理时等待正在进行的校验结束，避免同时拆卸控制器。控制循环无请求时只读一次原子状态。
+有请求时，控制线程只消费一次计划并写回终态。它不取校验锁、不复制或释放计划，也不构造结果消息。
+退出循环时仍未处理的请求会以 `kFailed` 结束，重启后不会重放。
+
+当前仅接通计划传递。已处于目标状态的请求返回 `kSucceeded`。需要改变控制器状态时，
+查询结果为 `kFailed` 和 `Runtime controller switching is not enabled`，原控制器继续运行。
+后续接入生命周期回调、接口申领和释放时需要单独评估耗时。500 Hz 循环的整个周期预算为 2 ms。
 
 ## 控制循环
 
@@ -306,8 +313,9 @@ return deactivate_controllers(lower);
 每次启动的首轮使用配置周期，之后使用本轮与上轮开始时刻的实际间隔。系统时间调整和 ROS 仿真时间跳变不会改变该间隔。
 
 1. `read()` 调用 `ResourceManager::read()` 获取硬件反馈，成功后通过 `RobotStateBuffer` 发布整机状态。
-2. `update()` 从三缓冲获取一次本周期快照，再逆序更新已激活的控制器。透传实例读取同一帧，分别写入各自下游的级联引用。
-3. 所有更新成功后，`write()` 调用 `ResourceManager::write()` 统一提交命令。激活名单为空时仍执行硬件读写。
+2. `process_switch_request()` 检查待处理的切换计划。读取硬件失败时跳过此步骤。
+3. `update()` 从三缓冲获取一次本周期快照，再逆序更新已激活的控制器。透传实例读取同一帧，分别写入各自下游的级联引用。
+4. 所有更新成功后，`write()` 调用 `ResourceManager::write()` 统一提交命令。激活名单为空时仍执行硬件读写。
 
 级联控制器按下层到上层激活，更新时先执行上层，再由下层读取本周期的引用值并写入关节命令。
 调度时直接遍历指针列表，无需按名称查找控制器或重新查询生命周期状态。当前所有激活的控制器共用管理器频率。

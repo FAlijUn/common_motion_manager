@@ -17,6 +17,7 @@
 #include <cstdint>
 #include <functional>
 #include <limits>
+#include <semaphore>
 #include <set>
 #include <stdexcept>
 #include <thread>
@@ -135,6 +136,7 @@ public:
   std::string reference_name{ "target" };
   bool accept_chained_mode{ true };
   int exports{};
+  std::function<void()> on_command_configuration;
   std::function<controller_interface::return_type(const rclcpp::Time&, const rclcpp::Duration&)> on_update;
 
   void write_command(double value)
@@ -153,6 +155,10 @@ public:
   }
   controller_interface::InterfaceConfiguration command_interface_configuration() const override
   {
+    if(on_command_configuration)
+    {
+      on_command_configuration();
+    }
     return commands;
   }
   controller_interface::InterfaceConfiguration state_interface_configuration() const override
@@ -300,6 +306,41 @@ protected:
   }
 
   RobotControllerManager::ControllerSwitchPlan switch_plan;
+
+  // Pause after this cycle's switch check so the task can submit before the next read.
+  std::binary_semaphore update_entered{ 0 };
+  std::binary_semaphore resume_update{ 0 };
+
+  void pause_first_update(InterfaceProbe& probe)
+  {
+    probe.on_update = [this, first = true](const auto&, const auto&) mutable {
+      if(first)
+      {
+        first = false;
+        update_entered.release();
+        if(!resume_update.try_acquire_for(std::chrono::seconds(2)))
+        {
+          return controller_interface::return_type::ERROR;
+        }
+      }
+      return controller_interface::return_type::OK;
+    };
+  }
+
+  std::optional<ControllerSwitchResult> wait_for_switch(std::uint64_t id)
+  {
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(2);
+    while(std::chrono::steady_clock::now() < deadline)
+    {
+      const auto result = manager.switch_result(id);
+      if(!result || result->finished())
+      {
+        return result;
+      }
+      std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    }
+    return std::nullopt;
+  }
 
   bool prepare_switch(const ControllerSwitchRequest& request, std::string& error)
   {
@@ -1019,13 +1060,118 @@ TEST_F(ControlLoopTest, ValidatesSwitchNamesOnSubmissionWithoutChangingTheActive
   reject({ {}, { "writer", "writer" } }, "Duplicate controller 'writer' in deactivate");
   reject({ { "standby", "writer" }, { "writer" } }, "'writer' appears in both");
   reject({ { "standby" }, {} }, "drive/position");
-  // A valid request reaches the execution gate without being queued until switching is enabled.
-  reject({ { "standby" }, { "writer" } }, "Runtime controller switching is not enabled");
+  const auto accepted = manager.switch_controllers({ { "standby" }, { "writer" } });
+  ASSERT_NE(accepted.request_id, 0u);
+  EXPECT_EQ(accepted.status, ControllerSwitchStatus::kPending);
+  const auto result = wait_for_switch(accepted.request_id);
+  ASSERT_TRUE(result);
+  EXPECT_EQ(result->status, ControllerSwitchStatus::kFailed);
+  EXPECT_EQ(result->message, "Runtime controller switching is not enabled");
 
   EXPECT_EQ(active_controllers(), std::vector<std::string>{ "writer" });
   EXPECT_TRUE(resources().command_interface_is_claimed("drive/position"));
   EXPECT_FALSE(info("standby").has_assigned_interfaces());
   EXPECT_TRUE(manager.running());
+}
+
+TEST_F(ControlLoopTest, SwitchSlotRejectsOverwriteAndRetainsOnlyTheLastAcceptedResult)
+{
+  add_hardware("drive");
+  pause_first_update(add_probe("writer"));
+  add_probe("standby");
+  select_on_start({ "writer" });
+  ASSERT_TRUE(manager.start());
+  ASSERT_TRUE(update_entered.try_acquire_for(std::chrono::seconds(2)));
+
+  const ControllerSwitchRequest satisfied{ { "writer" }, { "standby" } };
+  const auto first = manager.switch_controllers(satisfied);
+  const auto busy = manager.switch_controllers({ { "standby" }, { "writer" } });
+  const auto pending = manager.switch_result(first.request_id);
+  resume_update.release();
+  ASSERT_NE(first.request_id, 0u);
+  EXPECT_EQ(busy.request_id, 0u);
+  EXPECT_NE(busy.message.find("in progress"), std::string::npos);
+  ASSERT_TRUE(pending);
+  EXPECT_EQ(pending->status, ControllerSwitchStatus::kPending);
+  const auto done = wait_for_switch(first.request_id);
+  ASSERT_TRUE(done);
+  EXPECT_EQ(done->status, ControllerSwitchStatus::kSucceeded);
+  EXPECT_EQ(done->request_id, first.request_id);
+  EXPECT_EQ(manager.switch_controllers({}).request_id, 0u);
+  EXPECT_TRUE(manager.switch_result(first.request_id));
+  EXPECT_FALSE(manager.switch_result(0));
+
+  const auto second = manager.switch_controllers({ { "standby" }, { "writer" } });
+  ASSERT_GT(second.request_id, first.request_id);
+  EXPECT_FALSE(manager.switch_result(first.request_id));
+  const auto failed = wait_for_switch(second.request_id);
+  ASSERT_TRUE(failed);
+  EXPECT_EQ(failed->status, ControllerSwitchStatus::kFailed);
+  EXPECT_EQ(active_controllers(), std::vector<std::string>{ "writer" });
+}
+
+TEST_F(ControlLoopTest, HardwareFaultWaitsForSwitchPreparationBeforeTearingDownControllers)
+{
+  auto& drive = add_hardware("drive");
+  drive.fail_read = 2;
+  pause_first_update(add_probe("writer"));
+  auto& standby = add_probe("standby");
+  select_on_start({ "writer" });
+  ASSERT_TRUE(manager.start());
+  ASSERT_TRUE(update_entered.try_acquire_for(std::chrono::seconds(2)));
+
+  bool inspected = false;
+  standby.on_command_configuration = [&] {
+    inspected = true;
+    const auto busy = manager.switch_controllers({ { "writer" }, {} });
+    EXPECT_EQ(busy.request_id, 0u);
+    EXPECT_NE(busy.message.find("in progress"), std::string::npos);
+    resume_update.release();
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(2);
+    while(!stop_requested() && std::chrono::steady_clock::now() < deadline)
+    {
+      std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    }
+    EXPECT_TRUE(stop_requested());
+    EXPECT_TRUE(manager.running());
+    EXPECT_EQ(controller("writer").get_state().id(), lifecycle_msgs::msg::State::PRIMARY_STATE_ACTIVE);
+  };
+  const auto result = manager.switch_controllers({ { "standby" }, { "writer" } });
+  manager.stop();
+  EXPECT_TRUE(inspected);
+  EXPECT_EQ(result.request_id, 0u);
+  EXPECT_EQ(result.status, ControllerSwitchStatus::kFailed);
+  EXPECT_FALSE(manager.switch_result(1));
+  EXPECT_TRUE(active_controllers().empty());
+  EXPECT_EQ(drive.reads.size(), 2u);
+}
+
+TEST_F(ControlLoopTest, PendingSwitchFailsOnReadErrorAndIsNotReplayedAfterRestart)
+{
+  auto& drive = add_hardware("drive");
+  drive.fail_read = 2;
+  pause_first_update(add_probe("writer"));
+  select_on_start({ "writer" });
+  ASSERT_TRUE(manager.start());
+  ASSERT_TRUE(update_entered.try_acquire_for(std::chrono::seconds(2)));
+  const ControllerSwitchRequest satisfied{ { "writer" }, {} };
+  const auto pending = manager.switch_controllers(satisfied);
+  resume_update.release();
+  ASSERT_NE(pending.request_id, 0u);
+  const auto failed = wait_for_switch(pending.request_id);
+  manager.stop();
+  ASSERT_TRUE(failed);
+  EXPECT_EQ(failed->status, ControllerSwitchStatus::kFailed);
+  EXPECT_NE(failed->message.find("stopped"), std::string::npos);
+  EXPECT_EQ(drive.writes.size(), 1u);
+
+  ASSERT_TRUE(manager.start());
+  const auto next = manager.switch_controllers(satisfied);
+  ASSERT_GT(next.request_id, pending.request_id);
+  EXPECT_FALSE(manager.switch_result(pending.request_id));
+  const auto done = wait_for_switch(next.request_id);
+  ASSERT_TRUE(done);
+  EXPECT_EQ(done->status, ControllerSwitchStatus::kSucceeded);
 }
 
 TEST_F(ControlLoopTest, SwitchValidationAcceptsStableStatesAndDoesNotChangeLoans)
@@ -1134,7 +1280,11 @@ TEST_F(ControlLoopTest, G1SwitchCannotTakeWaistFromAnActivePassThrough)
   EXPECT_NE(conflict.message.find(lower), std::string::npos);
   EXPECT_NE(conflict.message.find("hold"), std::string::npos);
   const auto handoff = manager.switch_controllers({ { "hold" }, { lower } });
-  EXPECT_EQ(handoff.message, "Runtime controller switching is not enabled");
+  ASSERT_NE(handoff.request_id, 0u);
+  const auto result = wait_for_switch(handoff.request_id);
+  ASSERT_TRUE(result);
+  EXPECT_EQ(result->status, ControllerSwitchStatus::kFailed);
+  EXPECT_EQ(result->message, "Runtime controller switching is not enabled");
   EXPECT_TRUE(resources().command_interface_is_claimed(key));
   EXPECT_FALSE(info("hold").has_assigned_interfaces());
   EXPECT_EQ(controller(lower).get_state().id(), lifecycle_msgs::msg::State::PRIMARY_STATE_ACTIVE);

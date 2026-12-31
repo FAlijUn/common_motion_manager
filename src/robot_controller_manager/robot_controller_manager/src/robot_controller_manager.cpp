@@ -763,10 +763,18 @@ bool RobotControllerManager::assign_interfaces()
 
 void RobotControllerManager::stop_components() noexcept
 {
-  // A hardware fault can initiate teardown while a task is inspecting controller states.
+  // Pair with the stop check after reserving kPreparing. Either the producer sees stop
+  // or teardown sees its reservation and waits before changing lifecycle states.
+  loop_->stop_requested = true;
+  auto state = switch_slot_.state.load();
+  while(state == SwitchState::kPreparing)
   {
-    std::lock_guard guard(loop_->switch_validation_mutex);
-    loop_->stop_requested = true;
+    switch_slot_.state.wait(state);
+    state = switch_slot_.state.load();
+  }
+  if(state == SwitchState::kPending || state == SwitchState::kExecuting)
+  {
+    switch_slot_.state.store(SwitchState::kStopped, std::memory_order_release);
   }
   if(robot_state_)
   {
@@ -841,6 +849,7 @@ bool RobotControllerManager::shutdown_resources() noexcept
     return false;
   }
   initial_active_controllers_.clear();
+  switch_slot_.plan = {};
   controllers_.clear();
   state_joint_names_.clear();
   auto resources = std::move(resource_manager_);
@@ -1021,25 +1030,102 @@ bool RobotControllerManager::validate_switch_interfaces(const ControllerSwitchPl
 
 ControllerSwitchResult RobotControllerManager::switch_controllers(const ControllerSwitchRequest& request)
 {
-  std::lock_guard guard(loop_->switch_validation_mutex);
   if(!running() || loop_->stop_requested.load())
   {
     return { 0, ControllerSwitchStatus::kFailed, "Controller manager is not running" };
   }
-  ControllerSwitchPlan plan;
+  auto previous = switch_slot_.state.load(std::memory_order_acquire);
+  if(previous == SwitchState::kPreparing || previous == SwitchState::kPending || previous == SwitchState::kExecuting ||
+     !switch_slot_.state.compare_exchange_strong(previous, SwitchState::kPreparing))
+  {
+    return { 0, ControllerSwitchStatus::kFailed, "Another controller switch is in progress" };
+  }
+  // Restore the previous result on every rejection, including exceptions from plugin code.
+  struct Reservation
+  {
+    SwitchSlot& slot;
+    SwitchState outcome;
+    ~Reservation()
+    {
+      slot.state.store(outcome, std::memory_order_release);
+      slot.state.notify_all();
+    }
+  } reservation{ switch_slot_, previous };
+
+  if(loop_->stop_requested.load() || !running())
+  {
+    return { 0, ControllerSwitchStatus::kFailed, "Controller manager is stopping" };
+  }
   std::string error;
-  if(!prepare_switch_plan(request, plan, error))
+  if(!prepare_switch_plan(request, switch_slot_.plan, error))
   {
     return { 0, ControllerSwitchStatus::kFailed, std::move(error) };
   }
-  // Do not acknowledge requests until a control-side consumer can complete them.
-  return { 0, ControllerSwitchStatus::kFailed, "Runtime controller switching is not enabled" };
+  if(loop_->stop_requested.load())
+  {
+    return { 0, ControllerSwitchStatus::kFailed, "Controller manager is stopping" };
+  }
+  auto id = switch_slot_.request_id.load(std::memory_order_relaxed) + 1;
+  if(id == 0)
+  {
+    ++id;
+  }
+  switch_slot_.request_id.store(id, std::memory_order_release);
+  reservation.outcome = SwitchState::kPending;
+  return { id, ControllerSwitchStatus::kPending, {} };
 }
 
-std::optional<ControllerSwitchResult> RobotControllerManager::switch_result(std::uint64_t) const
+std::optional<ControllerSwitchResult> RobotControllerManager::switch_result(std::uint64_t request_id) const
 {
-  // There are no accepted requests until the switch transport is connected.
+  if(request_id == 0 || request_id != switch_slot_.request_id.load(std::memory_order_acquire))
+  {
+    return std::nullopt;
+  }
+  const auto state = switch_slot_.state.load(std::memory_order_acquire);
+  if(request_id != switch_slot_.request_id.load(std::memory_order_acquire))
+  {
+    return std::nullopt;
+  }
+  switch(state)
+  {
+    case SwitchState::kPending:
+      return ControllerSwitchResult{ request_id, ControllerSwitchStatus::kPending, {} };
+    case SwitchState::kExecuting:
+      return ControllerSwitchResult{ request_id, ControllerSwitchStatus::kRunning, {} };
+    case SwitchState::kSucceeded:
+      return ControllerSwitchResult{ request_id, ControllerSwitchStatus::kSucceeded, {} };
+    case SwitchState::kFailed:
+      return ControllerSwitchResult{ request_id, ControllerSwitchStatus::kFailed,
+                                     "Runtime controller switching is not enabled" };
+    case SwitchState::kStopped:
+      return ControllerSwitchResult{ request_id, ControllerSwitchStatus::kFailed,
+                                     "Controller manager stopped before completing the switch" };
+    case SwitchState::kIdle:
+    case SwitchState::kPreparing:
+      break;
+  }
   return std::nullopt;
+}
+
+void RobotControllerManager::process_switch_request() noexcept
+{
+  if(switch_slot_.state.load(std::memory_order_relaxed) != SwitchState::kPending)
+  {
+    return;
+  }
+  if(loop_->stop_requested.load())
+  {
+    return;  // Teardown will finish this request as stopped.
+  }
+  auto pending = SwitchState::kPending;
+  if(!switch_slot_.state.compare_exchange_strong(pending, SwitchState::kExecuting, std::memory_order_acquire))
+  {
+    return;
+  }
+  const auto& plan = switch_slot_.plan;
+  // Lifecycle transitions are not implemented yet. Only an already satisfied request can succeed.
+  const bool satisfied = plan.activate.empty() && plan.deactivate.empty();
+  switch_slot_.state.store(satisfied ? SwitchState::kSucceeded : SwitchState::kFailed, std::memory_order_release);
 }
 
 std::shared_ptr<robot_common::MotionTargetPublisher> RobotControllerManager::motion_targets() const
@@ -1161,7 +1247,12 @@ void RobotControllerManager::run()
     const auto period = previous_time ? time - *previous_time : rclcpp::Duration(rate.period());
     previous_time = time;
 
-    if(!read(time, period) || !update(time, period) || !write(time, period))
+    if(!read(time, period))
+    {
+      return;
+    }
+    process_switch_request();
+    if(!update(time, period) || !write(time, period))
     {
       return;
     }
