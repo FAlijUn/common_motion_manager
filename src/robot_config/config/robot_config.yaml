@@ -9,9 +9,8 @@ hardware:
   power_on_delay: 2.0  # MuJoCo 上电前的无驱动力矩仿真时长，单位秒。设为 0 或省略时立即上电。
 
   virtual_support:
-    enabled: true  # 仅用于 MuJoCo 浮动基座。使用 fixed 时关闭或移除此配置块。
+    enabled: true  # 提供吊架服务，启动时暂停物理步进，等待 /mujoco/resume。固定基座需关闭。
     body: pelvis
-    initial_lift_height: 0.15  # 相对模型复位位置提升的高度，单位 m。
     max_lift_speed: 0.1        # 参考高度变化速度上限，单位 m/s。
     max_force: 900.0           # 支撑合力上限，单位 N。
     max_torque: 150.0          # 姿态力矩上限，单位 N·m。

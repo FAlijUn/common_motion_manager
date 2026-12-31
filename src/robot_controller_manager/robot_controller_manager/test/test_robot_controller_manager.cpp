@@ -1,7 +1,8 @@
 #include <robot_controller_manager/robot_controller_manager.hpp>
 
 #include <gtest/gtest.h>
-#include <rclcpp/utilities.hpp>
+#include <rclcpp/rclcpp.hpp>
+#include <std_srvs/srv/trigger.hpp>
 #include <robot_config/config_load.hpp>
 
 #include <chrono>
@@ -17,7 +18,8 @@ protected:
     rclcpp::init(0, nullptr);
     config = robot_config::ConfigLoad::load_robot_config();
     // Tests must never load a driver selected for a physical robot.
-    config.hardware.plugin = "robot_motion_hardware/MujocoHardware";
+    config.base_type = robot_config::BaseType::kFixed;
+    config.hardware = { "robot_motion_hardware/MujocoHardware" };
     config.controller_manager = { 500.0, 0 };
     model = robot_model_interface::RobotModelFactory::create(config);
   }
@@ -135,6 +137,22 @@ TEST_F(ControllerManager, StartsWithOrWithoutRealtimePermissions)
   ASSERT_TRUE(manager.initialize(config, *model));
   ASSERT_TRUE(manager.start());
   manager.stop();
+  EXPECT_FALSE(manager.running());
+}
+
+TEST_F(ControllerManager, ShutdownInterruptsHardwareWaitingForSceneSetup)
+{
+  config.base_type = robot_config::BaseType::kFloating;
+  config.hardware.virtual_support.enabled = true;
+  model = robot_model_interface::RobotModelFactory::create(config);
+  ASSERT_TRUE(manager.initialize(config, *model));
+  auto observer = std::make_shared<rclcpp::Node>("scene_shutdown_test");
+  const auto resume = observer->create_client<std_srvs::srv::Trigger>("/mujoco/resume");
+  std::jthread shutdown([&] {
+    EXPECT_TRUE(resume->wait_for_service(std::chrono::seconds(5)));
+    rclcpp::shutdown();
+  });
+  EXPECT_FALSE(manager.start());
   EXPECT_FALSE(manager.running());
 }
 

@@ -4,18 +4,21 @@
 
 <div align="center">
 
-**用一条 ROS 2 Action 指令，让宇树 G1 在 MuJoCo 中完成分阶段回位。**
+**在 MuJoCo 中验证机器人业务流程，从下发任务到判断动作是否完成。**
 
-[快速开始](#快速开始)　·　[运行架构](#运行架构)　·　[模型与控制器](#模型与控制器)　·　[开发指南](#开发指南)
+[业务仿真指南](docs/README.md)　·　[快速开始](#快速开始)　·　[运行架构](#运行架构)　·　[模型与控制器](#模型与控制器)　·　[开发指南](#开发指南)
 
 </div>
 
 ## Common Motion Manager
 
-一个基于 **ROS 2 Humble 和 C++20** 的机器人运动控制框架。上层用行为树编排任务，中间层按关节组生成指令，底层在独立的 MuJoCo 仿真线程中计算关节力矩。当前以 **Unitree G1** 为参考机型，已接通 `home` 任务的提交、反馈、取消和结果返回。
+Common Motion Manager 是一个面向**机器人业务流程仿真与验证**的运动控制框架。业务程序通过 ROS 2 Action 提交任务、跟踪进度并处理结果。开发者可以在接入真机前，用同一套任务和控制代码反复验证动作顺序、完成条件、取消和异常处理。
+
+当前以 **Unitree G1 悬空回位（Home）** 为示例。场景脚本负责挂接吊架和恢复仿真，行为树负责安排上下半身回位，控制器驱动 MuJoCo 中的关节。框架基于 **ROS 2 Humble 和 C++20**，可在无图形窗口的环境中运行，也可通过 Studio 观察执行过程。
 
 | 想做什么 | 从哪里开始 |
 | --- | --- |
+| 验证业务程序怎样处理成功、取消和失败 | 按照[业务仿真指南](docs/README.md#验证业务分支)运行 Home 用例，核对 Action 反馈与结果 |
 | 改变回位顺序 | 编辑 [Home 行为树](src/robot_motion_manager/robot_meta_task/xml/home/home.xml)，组合上下半身子树 |
 | 从 29 个关节切换到 43 个关节 | 在 [机器人配置](src/robot_config/config/robot_config.yaml) 中选择双灵巧手，复用同一份本体 URDF |
 | 给不同关节组设置轨迹算法 | 在 [控制器配置](src/robot_config/config/unitree_g1/joint_command_controller_config.yaml) 中设置直通、Ruckig 或 JTC 默认模式，上层可按组逐帧覆盖 |
@@ -26,7 +29,7 @@
 以下示例在 **无图形窗口的 MuJoCo 仿真** 中运行。G1 先让双腿和腰部回位，同时保持双臂的初始姿态。下半身稳定后，双臂开始回位，双腿和腰部继续接收保持目标。
 
 > [!IMPORTANT]
-> [G1 默认配置](src/robot_config/config/robot_config.yaml) 使用浮动基座和[虚拟吊架](src/robot_motion_hardware/README.md#虚拟吊架-virtualsupport)。仿真启动后吊架将骨盆提升 15 cm，关节自然下垂，2 秒后自动上电保持。Home 全程由吊架支撑。当前没有自主平衡控制器，关闭吊架时请同时将 `robot.base_type` 改为 `fixed` 或另行提供支撑。
+> [G1 默认配置](src/robot_config/config/robot_config.yaml) 使用浮动基座和[虚拟吊架](src/robot_motion_hardware/README.md#虚拟吊架-virtualsupport)。下方启动命令通过服务挂接吊架、设定浮动根高度为 0.15 m 并恢复仿真。关节自然下垂，仿真运行 2 秒后自动上电保持。Home 全程由吊架支撑。当前没有自主平衡控制器，关闭吊架时请同时将 `robot.base_type` 改为 `fixed` 或另行提供支撑。
 
 ### 1. 准备环境
 
@@ -69,7 +72,7 @@ colcon build --packages-up-to robot_task_manager robot_motion_rviz robot_motion_
 source install/setup.bash
 
 # 要观察下垂过程，可先在另一个终端启动 ros2 run robot_motion_mujoco mujoco_viewer
-ros2 run robot_task_manager robot_task_manager_node
+ros2 launch robot_motion_mujoco suspended.launch.py
 ```
 
 ### 3. 发送 Home 目标

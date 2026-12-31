@@ -32,11 +32,16 @@ target_link_libraries(${PROJECT_NAME}
 if(BUILD_TESTING)
   find_package(ament_cmake_gtest REQUIRED)
   find_package(robot_meta_task REQUIRED)
+  find_package(robot_mujoco_interfaces REQUIRED)
+  find_package(std_srvs REQUIRED)
   ament_add_gtest(test_robot_controller_manager test/test_robot_controller_manager.cpp test/test_control_loop.cpp)
+  set_tests_properties(test_robot_controller_manager PROPERTIES ENVIRONMENT "ROS_LOCALHOST_ONLY=1;ROS_DOMAIN_ID=96")
   ament_add_gtest(test_home_simulation test/test_home.cpp)
-  target_link_libraries(test_home_simulation ${PROJECT_NAME} robot_meta_task::robot_meta_task)
+  set_tests_properties(test_home_simulation PROPERTIES ENVIRONMENT "ROS_LOCALHOST_ONLY=1;ROS_DOMAIN_ID=95")
+  target_link_libraries(test_home_simulation ${PROJECT_NAME} robot_meta_task::robot_meta_task
+    robot_mujoco_interfaces::robot_mujoco_interfaces__rosidl_typesupport_cpp std_srvs::std_srvs__rosidl_typesupport_cpp)
   target_link_libraries(test_robot_controller_manager ${PROJECT_NAME}
-    robot_meta_task::robot_meta_task robot_motion_hardware::joint_command)
+    robot_meta_task::robot_meta_task robot_motion_hardware::joint_command std_srvs::std_srvs__rosidl_typesupport_cpp)
 endif()
 
 install(DIRECTORY include/ DESTINATION include)

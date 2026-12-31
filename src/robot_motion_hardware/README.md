@@ -34,16 +34,26 @@ hardware:
   virtual_support:
     enabled: true
     body: pelvis
-    initial_lift_height: 0.15
     max_lift_speed: 0.1
     max_force: 900.0
     max_torque: 150.0
 ```
 
-`initial_lift_height` 是相对复位姿态的提升距离，单位为米，省略时原位支撑。
-配置完成后，吊架从第一个物理步开始工作，关节在 `kPassive` 阶段可以自由摆动。
-示例中参考高度用 1.5 秒提升 15 cm，关节在仿真时间达到 2 秒时自动上电。上电延迟和提升同时计时，
-激活不会等待吊架到位。吊架持续支撑到手动释放，暂停后重新激活不会重复提升。
+配置吊架后，硬件在仿真时间为零时等待场景准备。此时吊架未挂接，服务可以处理请求。
+[悬空场景启动文件](../robot_motion_mujoco/launch/suspended.launch.py) 会启动任务节点，并由
+[setup_support](../robot_motion_mujoco/scripts/setup_support) 逐步调用以下服务。
+若已单独运行 `ros2 run robot_task_manager robot_task_manager_node`，在另一个终端按顺序执行即可。
+
+```bash
+ros2 service call /mujoco/support/enable std_srvs/srv/Trigger '{}'
+ros2 service call /mujoco/support/move robot_mujoco_interfaces/srv/MoveSupport '{height: 0.15}'
+ros2 service call /mujoco/resume std_srvs/srv/Trigger '{}'
+```
+
+`resume` 会按照当前场景启动物理步进。未挂接就恢复时，浮动机器人可能直接倒地。
+G1 示例中浮动根的初始 Z 约为 0 m，参考高度在 1.5 秒内提升至 0.15 m。
+上电延迟从恢复步进起计算，硬件激活等待仿真时间达到 2 秒，之后才启动控制器并提供 Home Action。
+吊架持续支撑到手动释放。停用再激活会保留场景，重新配置则回到未挂接的暂停状态。
 
 关闭或省略 `virtual_support.enabled` 即可禁用吊架。固定基座需关闭吊架。
 未知连杆和可相对基座运动的连杆会在初始化时被拒绝。
@@ -60,7 +70,7 @@ ros2 service call /mujoco/support/move robot_mujoco_interfaces/srv/MoveSupport '
 ros2 service call /mujoco/support/move robot_mujoco_interfaces/srv/MoveSupport '{height: 0.15}'
 ```
 
-`move` 使用绝对高度，启动时的 `initial_lift_height` 使用相对提升距离。`success: true` 表示仿真线程已设置目标。
+`move` 使用绝对高度，单位为米。`success: true` 表示仿真线程已设置目标。
 实际升降受 `max_lift_speed`、支撑力和接触约束。可在 Viewer 或 `/mujoco/state` 中观察 G1 的 `qpos[2]`。
 新目标会覆盖之前的目标。吊架已释放或高度为非有限值时，`move` 返回失败。
 
@@ -172,9 +182,9 @@ hardware_interface::ResourceManager hardware(xml, true, true);
 
 ### 激活与接管
 
-在 `robot_config.yaml` 中用 `hardware.power_on_delay` 设置上电前的被动仿真秒数。G1 示例设为 2 秒，省略或设为 0 时立即上电。
+在 `robot_config.yaml` 中用 `hardware.power_on_delay` 设置上电前的被动仿真秒数。G1 示例设为 2 秒，省略或设为 0 时无额外上电延迟。
 
-- `kPassive` 从配置完成后开始。驱动关节输出零力矩，仿真和状态发布正常运行。激活请求会等待仿真时间达到配置值，再由仿真线程采集当前关节位置并进入 `kHold`。
+- `kPassive` 从配置完成后开始。驱动关节输出零力矩。暂停期间仿真时间保持为零，恢复后开始步进并更新反馈。激活请求会等待仿真时间达到配置值，再由仿真线程采集当前关节位置并进入 `kHold`。
 
 - `kHold` 会持续施加保持力矩。空指令不会覆盖已记录的位置。仿真时间、重力和接触照常运行，关节保持只作用于驱动关节，浮动根由吊架独立支撑。
 - 关节收到正的 `kp`、`kd` 或非零前馈力矩就进入 `kControl`。未接管的关节继续保持。

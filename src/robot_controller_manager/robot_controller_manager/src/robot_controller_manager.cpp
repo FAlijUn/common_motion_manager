@@ -234,7 +234,10 @@ bool RobotControllerManager::activate_hardware()
   {
     if(resource_manager_->set_component_state(name, active) != hardware_interface::return_type::OK)
     {
-      RCLCPP_ERROR(logger_, "Failed to activate hardware '%s' from %s", name.c_str(), component.state.label().c_str());
+      if(rclcpp::ok())
+      {
+        RCLCPP_ERROR(logger_, "Failed to activate hardware '%s' from %s", name.c_str(), component.state.label().c_str());
+      }
       return false;
     }
   }
@@ -826,10 +829,14 @@ bool RobotControllerManager::start()
   }
   loop_->stop_requested = false;
   loop_->owner = std::this_thread::get_id();
-  loop_->phase = LoopPhase::kStarting;
   try
   {
-    if(!rclcpp::ok() || !activate_hardware() || !configure_controllers() || !register_reference_interfaces() ||
+    // A driver may wait for an external start signal until its ROS context shuts down.
+    // Only controller transitions need the pre-shutdown callback to keep that context alive.
+    const bool hardware_ready = rclcpp::ok() && activate_hardware();
+    loop_->phase = LoopPhase::kStarting;
+    if(!hardware_ready || loop_->stop_requested.load() || !rclcpp::ok() ||
+       !configure_controllers() || !register_reference_interfaces() ||
        !activate_controllers(initial_active_controllers_) || loop_->stop_requested.load())
     {
       stop_components();

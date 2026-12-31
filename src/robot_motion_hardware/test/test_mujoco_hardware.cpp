@@ -289,6 +289,43 @@ TEST_F(MujocoHardware, AdvancesWithoutWritesAndMatchesDirectMuJoCoForEveryJoint)
   }
 }
 
+class SupportClient
+{
+public:
+  bool trigger(const std::string& name)
+  {
+    return call<std_srvs::srv::Trigger>(name, std::make_shared<std_srvs::srv::Trigger::Request>());
+  }
+
+  bool move(double height)
+  {
+    auto target = std::make_shared<robot_mujoco_interfaces::srv::MoveSupport::Request>();
+    target->height = height;
+    return call<robot_mujoco_interfaces::srv::MoveSupport>("/mujoco/support/move", target);
+  }
+
+private:
+  template <typename Service>
+  bool call(const std::string& name, const std::shared_ptr<typename Service::Request>& request)
+  {
+    auto client = node_->create_client<Service>(name);
+    if(!client->wait_for_service(2s))
+    {
+      ADD_FAILURE() << "Unavailable service " << name;
+      return false;
+    }
+    auto future = client->async_send_request(request);
+    if(rclcpp::spin_until_future_complete(node_, future, 2s) != rclcpp::FutureReturnCode::SUCCESS)
+    {
+      ADD_FAILURE() << "No reply from " << name;
+      return false;
+    }
+    return future.get()->success;
+  }
+
+  std::shared_ptr<rclcpp::Node> node_{ std::make_shared<rclcpp::Node>("support_test_client") };
+};
+
 TEST_F(MujocoHardware, SuspendsDuringPassiveStartupAndPreservesHeightAcrossReactivation)
 {
   const auto robot = RobotModelFactory::create({ "moveit", "unitree_g1", "none", BaseType::kFloating });
@@ -296,7 +333,6 @@ TEST_F(MujocoHardware, SuspendsDuringPassiveStartupAndPreservesHeightAcrossReact
   config.power_on_delay = 0.8;
   auto& support = config.virtual_support;
   support.enabled = true;
-  support.initial_lift_height = 0.08;
   support.max_lift_speed = 0.2;
   support.max_force = 800.0;
   support.max_torque = 120.0;
@@ -311,15 +347,20 @@ TEST_F(MujocoHardware, SuspendsDuringPassiveStartupAndPreservesHeightAcrossReact
 
   robot_motion_hardware::MujocoHardware hardware;
   ASSERT_EQ(hardware.on_init(systems.front()), hw::CallbackReturn::SUCCESS);
+  SupportClient client;
   const rclcpp_lifecycle::State previous;
   ASSERT_EQ(hardware.on_configure(previous), hw::CallbackReturn::SUCCESS);
+  ASSERT_FALSE(client.move(0.08));  // A fresh scene starts detached.
+  ASSERT_TRUE(client.trigger("/mujoco/support/enable"));
+  ASSERT_TRUE(client.move(0.08));
+  ASSERT_TRUE(client.trigger("/mujoco/resume"));
   ASSERT_EQ(hardware.on_activate(previous), hw::CallbackReturn::SUCCESS);
   ASSERT_EQ(hardware.on_deactivate(previous), hw::CallbackReturn::SUCCESS);
   const auto* frame = hardware.try_acquire_mujoco_state();
   ASSERT_NE(frame, nullptr);
   ASSERT_GE(frame->time, config.power_on_delay);
   ASSERT_EQ(frame->qpos.size(), 36u);
-  EXPECT_NEAR(frame->qpos[2], support.initial_lift_height, 0.01);
+  EXPECT_NEAR(frame->qpos[2], 0.08, 0.01);
   const double time = frame->time;
 
   ASSERT_EQ(hardware.on_activate(previous), hw::CallbackReturn::SUCCESS);
@@ -328,14 +369,18 @@ TEST_F(MujocoHardware, SuspendsDuringPassiveStartupAndPreservesHeightAcrossReact
   frame = hardware.try_acquire_mujoco_state();
   ASSERT_NE(frame, nullptr);
   EXPECT_GT(frame->time, time);
-  EXPECT_NEAR(frame->qpos[2], support.initial_lift_height, 0.01);
+  EXPECT_NEAR(frame->qpos[2], 0.08, 0.01);
   ASSERT_EQ(hardware.on_cleanup(previous), hw::CallbackReturn::SUCCESS);
   ASSERT_EQ(hardware.on_configure(previous), hw::CallbackReturn::SUCCESS);
+  ASSERT_FALSE(client.move(0.08));  // A fresh scene starts detached.
+  ASSERT_TRUE(client.trigger("/mujoco/support/enable"));
+  ASSERT_TRUE(client.move(0.08));
+  ASSERT_TRUE(client.trigger("/mujoco/resume"));
   ASSERT_EQ(hardware.on_activate(previous), hw::CallbackReturn::SUCCESS);
   ASSERT_EQ(hardware.on_deactivate(previous), hw::CallbackReturn::SUCCESS);
   frame = hardware.try_acquire_mujoco_state();
   ASSERT_NE(frame, nullptr);
-  EXPECT_NEAR(frame->qpos[2], support.initial_lift_height, 0.01);
+  EXPECT_NEAR(frame->qpos[2], 0.08, 0.01);
 }
 
 TEST_F(MujocoHardware, ControlsSupportWithoutAViewerOrJointCommands)
@@ -352,36 +397,24 @@ TEST_F(MujocoHardware, ControlsSupportWithoutAViewerOrJointCommands)
   ASSERT_EQ(hardware.on_init(systems.front()), hw::CallbackReturn::SUCCESS);
   const rclcpp_lifecycle::State previous;
   ASSERT_EQ(hardware.on_configure(previous), hw::CallbackReturn::SUCCESS);
+  SupportClient client;
+  EXPECT_FALSE(client.move(0.12));
+  ASSERT_TRUE(client.trigger("/mujoco/support/enable"));
+  ASSERT_TRUE(client.move(0.12));
+  EXPECT_FALSE(client.move(std::numeric_limits<double>::quiet_NaN()));
+  std::this_thread::sleep_for(100ms);
+  ASSERT_EQ(hardware.on_cleanup(previous), hw::CallbackReturn::SUCCESS);
+  const auto* paused = hardware.try_acquire_mujoco_state();
+  ASSERT_NE(paused, nullptr);
+  EXPECT_DOUBLE_EQ(paused->time, 0.0);
+  EXPECT_NEAR(paused->qpos.at(2), 0.0, 1e-6);
+
+  ASSERT_EQ(hardware.on_configure(previous), hw::CallbackReturn::SUCCESS);
+  ASSERT_TRUE(client.trigger("/mujoco/support/enable"));
+  ASSERT_TRUE(client.move(0.12));
+  ASSERT_TRUE(client.trigger("/mujoco/support/enable"));  // Preserve the target.
+  ASSERT_TRUE(client.trigger("/mujoco/resume"));
   ASSERT_EQ(hardware.on_activate(previous), hw::CallbackReturn::SUCCESS);
-
-  auto node = std::make_shared<rclcpp::Node>("support_test_client");
-  rclcpp::executors::SingleThreadedExecutor executor;
-  executor.add_node(node);
-  const auto enable = node->create_client<std_srvs::srv::Trigger>("/mujoco/support/enable");
-  const auto move = node->create_client<robot_mujoco_interfaces::srv::MoveSupport>("/mujoco/support/move");
-  const auto release = node->create_client<std_srvs::srv::Trigger>("/mujoco/support/release");
-  const auto call = [&](const auto& client, const auto& request) {
-    if(!client->wait_for_service(2s))
-    {
-      ADD_FAILURE() << "Unavailable service " << client->get_service_name();
-      return false;
-    }
-    auto future = client->async_send_request(request);
-    if(executor.spin_until_future_complete(future, 2s) != rclcpp::FutureReturnCode::SUCCESS)
-    {
-      ADD_FAILURE() << "No reply from " << client->get_service_name();
-      return false;
-    }
-    return future.get()->success;
-  };
-
-  const auto trigger = std::make_shared<std_srvs::srv::Trigger::Request>();
-  auto target = std::make_shared<robot_mujoco_interfaces::srv::MoveSupport::Request>();
-  target->height = 0.12;
-  ASSERT_TRUE(call(move, target));
-  ASSERT_TRUE(call(enable, trigger));  // Repeated enable must preserve the target.
-  target->height = std::numeric_limits<double>::quiet_NaN();
-  EXPECT_FALSE(call(move, target));
   std::this_thread::sleep_for(1s);
   ASSERT_EQ(hardware.on_deactivate(previous), hw::CallbackReturn::SUCCESS);
   const auto* frame = hardware.try_acquire_mujoco_state();
@@ -389,11 +422,10 @@ TEST_F(MujocoHardware, ControlsSupportWithoutAViewerOrJointCommands)
   EXPECT_NEAR(frame->qpos.at(2), 0.12, 0.01);
 
   ASSERT_EQ(hardware.on_activate(previous), hw::CallbackReturn::SUCCESS);
-  ASSERT_TRUE(call(release, trigger));
-  target->height = 0.06;
-  EXPECT_FALSE(call(move, target));
-  ASSERT_TRUE(call(enable, trigger));
-  ASSERT_TRUE(call(move, target));
+  ASSERT_TRUE(client.trigger("/mujoco/support/release"));
+  EXPECT_FALSE(client.move(0.06));
+  ASSERT_TRUE(client.trigger("/mujoco/support/enable"));
+  ASSERT_TRUE(client.move(0.06));
   std::this_thread::sleep_for(700ms);
   ASSERT_EQ(hardware.on_deactivate(previous), hw::CallbackReturn::SUCCESS);
   frame = hardware.try_acquire_mujoco_state();

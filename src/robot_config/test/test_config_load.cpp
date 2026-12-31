@@ -67,16 +67,15 @@ TEST_F(ConfigFile, ReadsVirtualSupportAndValidatesFloatingBase)
   write(robot + hardware);
   EXPECT_FALSE(robot_config::ConfigLoad::load_robot_config(path).hardware.virtual_support.enabled);
   const auto section = hardware + "  virtual_support: ";
-  write(robot + section + "{enabled: true, body: base_link, initial_lift_height: 0.12, max_lift_speed: 0.08, "
+  write(robot + section + "{enabled: true, body: base_link, max_lift_speed: 0.08, "
                           "max_force: 700, max_torque: 90}");
   const auto settings = robot_config::ConfigLoad::load_robot_config(path).hardware.virtual_support;
   EXPECT_TRUE(settings.enabled);
   EXPECT_EQ(settings.body, "base_link");
-  EXPECT_DOUBLE_EQ(settings.initial_lift_height, 0.12);
   EXPECT_EQ(settings.max_lift_speed, 0.08);
   EXPECT_EQ(settings.max_force, 700.0);
   EXPECT_EQ(settings.max_torque, 90.0);
-  for(const auto* value : {"[]", "{enabled: bad}", "{body: ' '}", "{initial_lift_height: -1}",
+  for(const auto* value : {"[]", "{enabled: bad}", "{body: ' '}",
                            "{max_force: .nan}", "{max_torque: 0}", "{max_lift_speed: -1}"})
   {
     write(robot + section + value);

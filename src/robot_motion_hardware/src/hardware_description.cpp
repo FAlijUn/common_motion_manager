@@ -50,7 +50,6 @@ std::string generate_hardware_description(const robot_model_interface::RobotMode
     }
     parameter("virtual_support.enabled", "true");
     parameter("virtual_support.body", support.body.c_str());
-    parameter("virtual_support.initial_lift_height", support.initial_lift_height);
     if(support.max_lift_speed)
     {
       parameter("virtual_support.max_lift_speed", *support.max_lift_speed);

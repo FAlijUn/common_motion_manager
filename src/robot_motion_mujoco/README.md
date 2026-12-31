@@ -1,7 +1,18 @@
-# 在 MuJoCo 中加载 G1
+# robot_motion_mujoco · 业务仿真场景与可视化
 
-用 `mujoco_viewer` 观察控制器正在执行的动作，用 `model_preview` 检查装配结果。
-两个程序都通过 `RobotTaskManager` 读取 `robot_config/config/robot_config.yaml`，
+本包为 [Common Motion Manager 的业务仿真](../../docs/README.md) 提供场景启动和可视化工具。以 G1 回位为例，场景脚本先准备吊架和初始高度，业务程序再通过 Action 调用 Home。更换仿真初始条件时，Home 的调用方式保持不变。
+
+| 入口 | 用途 |
+| --- | --- |
+| [suspended.launch.py](launch/suspended.launch.py) | 启动任务服务端，调用场景脚本准备悬空回位环境 |
+| [setup_support](scripts/setup_support) | 通过服务挂接吊架、设置目标高度、恢复物理步进 |
+| `mujoco_viewer` | 订阅正在运行的仿真状态，观察业务任务的实际执行过程 |
+| `model_preview` | 独立检查模型装配结果，不启动任务和控制循环 |
+
+## 模型与渲染
+
+`mujoco_viewer` 和 `model_preview` 共用模型加载流程。
+它们通过 `RobotTaskManager` 读取 `robot_config/config/robot_config.yaml`，
 使用配置的 MoveIt 或 cuRobo 后端组装本体和末端，再通过
 [`robot_mujoco_model`](../robot_motion_core/robot_mujoco_model) 加载组装后的 URDF。
 实时窗口直接使用 MuJoCo 4.2.0 的 `mujoco::studio::App`，通过 `LoadModelFromBuffer`
@@ -48,17 +59,25 @@ source install/setup.bash
 ros2 run robot_motion_mujoco mujoco_viewer
 
 # 终端 B 启动唯一的物理仿真，观察吊架提升、关节下垂和自动上电
-ros2 run robot_task_manager robot_task_manager_node
+ros2 launch robot_motion_mujoco suspended.launch.py
 
 # 终端 C 等待任务服务就绪后发送回位任务
 ros2 action send_goal /robot_task_manager/execute_task robot_task_msg/action/ExecuteTask \
   '{task_name: home, parameters: "{}"}' --feedback
 ```
 
-硬件通过[虚拟吊架](../robot_motion_hardware/README.md#虚拟吊架-virtualsupport)将骨盆提升 15 cm，窗口显示机器人实际位姿，不绘制吊索。
+[suspended.launch.py](launch/suspended.launch.py) 同时启动任务节点和 [setup_support](scripts/setup_support)。
+后者依次请求挂接[虚拟吊架](../robot_motion_hardware/README.md#虚拟吊架-virtualsupport)、设置目标高度、恢复物理步进。
+默认目标为浮动根在世界坐标系下的 Z 高度 0.15 m，可在启动命令后加 `height:=0.10` 修改。
+窗口显示机器人实际位姿，不绘制吊索。Home、下降与释放仍由使用者决定执行时机。
+
+单独运行 `ros2 run robot_task_manager robot_task_manager_node` 时，启用了吊架的仿真会暂停等待。
+此时在另一个终端运行 `ros2 run robot_motion_mujoco setup_support --height 0.15` 即可继续。
+关闭吊架配置时直接启动任务节点，跳过场景脚本。
+
 `hardware.power_on_delay: 2.0` 让关节在重力下自由运动 2 秒，然后自动保持当时的姿态。
-设为 `0` 或省略该项可立即上电。仅启动 Viewer 时显示 `Waiting for data`，窗口不会自行仿真。
-上电与 Home 共用同一份硬件仿真状态。想再次观察下垂过程，保留 Viewer 并重启任务节点。
+设为 `0` 或省略该项可在恢复步进后立即上电。仅启动 Viewer 时显示 `Waiting for data`，窗口不会自行仿真。
+上电与 Home 共用同一份硬件仿真状态。想再次观察下垂过程，保留 Viewer 并重新运行悬空场景启动命令。
 
 窗口以 BestEffort、深度 1 订阅 `/mujoco/state`。ROS 回调把最新消息放入三缓冲，
 Studio 的 `ModelPlugin::do_update` 在其物理线程读取 `time`、`qpos` 和 `qvel`，

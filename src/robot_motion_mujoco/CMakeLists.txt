@@ -30,7 +30,8 @@ set_target_properties(model_preview mujoco_viewer PROPERTIES INSTALL_RPATH "$<TA
 set(MUJOCO_BIN "${MUJOCO_ROOT}/bin")
 configure_file(launch/display.launch.py.in display.launch.py @ONLY)
 install(TARGETS model_preview mujoco_viewer DESTINATION lib/${PROJECT_NAME})
-install(FILES ${CMAKE_CURRENT_BINARY_DIR}/display.launch.py DESTINATION share/${PROJECT_NAME}/launch)
+install(PROGRAMS scripts/setup_support DESTINATION lib/${PROJECT_NAME})
+install(FILES ${CMAKE_CURRENT_BINARY_DIR}/display.launch.py launch/suspended.launch.py DESTINATION share/${PROJECT_NAME}/launch)
 
 if(BUILD_TESTING)
   add_test(NAME test_model_preview COMMAND model_preview)

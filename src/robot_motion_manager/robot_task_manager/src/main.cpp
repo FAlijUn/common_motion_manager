@@ -21,7 +21,7 @@ int main(int argc, char** argv)
       exec.spin();
       manager.shutdown_control();
     }
-    else
+    else if(rclcpp::ok())
     {
       result = 1;
     }
