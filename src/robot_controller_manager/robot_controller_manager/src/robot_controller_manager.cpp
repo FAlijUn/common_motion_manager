@@ -920,6 +920,37 @@ bool RobotControllerManager::validate_switch_request(const ControllerSwitchReque
   return validate(request.activate, true) && validate(request.deactivate, false);
 }
 
+bool RobotControllerManager::prepare_switch_plan(const ControllerSwitchRequest& request, ControllerSwitchPlan& plan,
+                                                 std::string& error)
+{
+  plan = {};
+  if(!validate_switch_request(request, error))
+  {
+    return false;
+  }
+
+  // Keep the relative activation order of controllers that stay active.
+  plan.next_active_controllers = active_controllers_;
+  for(const auto& name : request.deactivate)
+  {
+    auto* info = &controllers_.at(name);
+    if(std::erase(plan.next_active_controllers, info) != 0)
+    {
+      plan.deactivate.push_back(info);
+    }
+  }
+  for(const auto& name : request.activate)
+  {
+    auto* info = &controllers_.at(name);
+    if(info->controller->get_state().id() == lifecycle_msgs::msg::State::PRIMARY_STATE_INACTIVE)
+    {
+      plan.activate.push_back(info);
+      plan.next_active_controllers.push_back(info);
+    }
+  }
+  return true;
+}
+
 ControllerSwitchResult RobotControllerManager::switch_controllers(const ControllerSwitchRequest& request)
 {
   std::lock_guard guard(loop_->switch_validation_mutex);
@@ -927,8 +958,9 @@ ControllerSwitchResult RobotControllerManager::switch_controllers(const Controll
   {
     return { 0, ControllerSwitchStatus::kFailed, "Controller manager is not running" };
   }
+  ControllerSwitchPlan plan;
   std::string error;
-  if(!validate_switch_request(request, error))
+  if(!prepare_switch_plan(request, plan, error))
   {
     return { 0, ControllerSwitchStatus::kFailed, std::move(error) };
   }

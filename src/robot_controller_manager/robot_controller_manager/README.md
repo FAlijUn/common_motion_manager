@@ -262,12 +262,17 @@ return deactivate_controllers(lower);
 `kPending` 和 `kRunning` 表示尚未结束，`kSucceeded` 和 `kFailed` 为终态。
 查询返回 `std::nullopt` 表示没有对应记录，不应将其当作等待中的请求。
 
-提交时，管理器先检查运行状态，再由任务线程调用 `validate_switch_request()`。
+提交时，管理器先检查运行状态，再由任务线程调用 `prepare_switch_plan()`，其中先执行 `validate_switch_request()`。
 激活和停用名单至少有一项，实例名必须非空、已加载、没有重复且不能同时出现在两个名单中。
 仅允许 `ACTIVE` 和 `INACTIVE` 状态。已处于目标状态的条目通过校验。
 校验失败时 `message` 返回具体原因。校验不执行生命周期回调，也不申领或释放接口。
 
-当前尚未检查资源冲突和级联依赖，也未接入切换执行逻辑。通过基础校验后仍返回
+校验通过后，管理器生成内部的 `ControllerSwitchPlan`，其中的指针引用本次运行已加载的 `ControllerInfo`。
+`activate` 和 `deactivate` 按各自请求顺序保留需要变更的实例。若所有实例已处于目标状态，两个列表均为空。
+`next_active_controllers` 保留继续运行的实例及其相对顺序，再按请求顺序追加新激活的实例。
+生成计划不修改实际激活列表。校验失败时清空计划，避免复用上一次的结果。
+
+当前尚未检查资源冲突和级联依赖，也未接入切换执行逻辑。生成计划后仍返回
 `kFailed` 和 `Runtime controller switching is not enabled`，查询返回 `std::nullopt`。
 控制循环不处理切换请求。后续使用 `realtime_tools` 传递请求和结果时，需要单独评估生命周期回调、
 接口申领和释放的耗时。500 Hz 循环的整个周期预算为 2 ms。

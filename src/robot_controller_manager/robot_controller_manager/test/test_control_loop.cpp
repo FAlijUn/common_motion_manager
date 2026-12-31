@@ -299,6 +299,13 @@ protected:
     return manager.validate_switch_request(request, error);
   }
 
+  RobotControllerManager::ControllerSwitchPlan switch_plan;
+
+  bool prepare_switch(const ControllerSwitchRequest& request, std::string& error)
+  {
+    return manager.prepare_switch_plan(request, switch_plan, error);
+  }
+
   void select_on_start(const std::vector<std::string>& names)
   {
     manager.initial_active_controllers_ = names;
@@ -306,8 +313,13 @@ protected:
 
   std::vector<std::string> active_controllers() const
   {
+    return controller_names(manager.active_controllers_);
+  }
+
+  std::vector<std::string> controller_names(const std::vector<ControllerInfo*>& controllers) const
+  {
     std::vector<std::string> names;
-    for(const auto* info : manager.active_controllers_)
+    for(const auto* info : controllers)
     {
       EXPECT_EQ(info, &manager.controllers_.at(info->name));
       names.push_back(info->name);
@@ -1043,6 +1055,67 @@ TEST_F(ControlLoopTest, SwitchValidationAcceptsStableStatesAndDoesNotChangeLoans
   EXPECT_NE(error.find("standby"), std::string::npos);
   EXPECT_NE(error.find("finalized"), std::string::npos);
   EXPECT_EQ(active_controllers(), std::vector<std::string>{ "writer" });
+}
+
+TEST_F(ControlLoopTest, SwitchPlanKeepsUnaffectedOrderAndFiltersAlreadySatisfiedEntries)
+{
+  add_hardware("drive");
+  add_probe("base");
+  for(const auto* name : { "upper", "lower", "hands", "replacement", "extra", "idle" })
+  {
+    add_probe(name).commands = { controller_interface::interface_configuration_type::NONE };
+  }
+  ASSERT_NO_FATAL_FAILURE(prepare_interfaces());
+  ASSERT_TRUE(register_references());
+  const std::vector<std::string> original{ "base", "upper", "lower", "hands" };
+  ASSERT_TRUE(activate_batch(original));
+
+  std::string error;
+  const ControllerSwitchRequest request{ { "replacement", "upper", "extra" }, { "lower", "idle", "base" } };
+  ASSERT_TRUE(prepare_switch(request, error)) << error;
+  EXPECT_EQ(controller_names(switch_plan.activate), (std::vector<std::string>{ "replacement", "extra" }));
+  EXPECT_EQ(controller_names(switch_plan.deactivate), (std::vector<std::string>{ "lower", "base" }));
+  EXPECT_EQ(controller_names(switch_plan.next_active_controllers),
+            (std::vector<std::string>{ "upper", "hands", "replacement", "extra" }));
+
+  EXPECT_EQ(active_controllers(), original);
+  EXPECT_TRUE(resources().command_interface_is_claimed("drive/position"));
+  EXPECT_EQ(controller("lower").get_state().id(), lifecycle_msgs::msg::State::PRIMARY_STATE_ACTIVE);
+  EXPECT_EQ(controller("replacement").get_state().id(), lifecycle_msgs::msg::State::PRIMARY_STATE_INACTIVE);
+  EXPECT_FALSE(info("replacement").has_assigned_interfaces());
+
+  ASSERT_TRUE(prepare_switch({ { "upper" }, { "idle" } }, error)) << error;
+  EXPECT_TRUE(switch_plan.activate.empty());
+  EXPECT_TRUE(switch_plan.deactivate.empty());
+  EXPECT_EQ(controller_names(switch_plan.next_active_controllers), original);
+}
+
+TEST_F(ControlLoopTest, SwitchPlanSupportsOneSidedRequestsAndClearsStalePlansOnError)
+{
+  add_hardware("drive");
+  add_probe("writer");
+  ASSERT_NO_FATAL_FAILURE(prepare_interfaces());
+  ASSERT_TRUE(register_references());
+  std::string error;
+  ASSERT_TRUE(prepare_switch({ { "writer" }, {} }, error)) << error;
+  EXPECT_EQ(controller_names(switch_plan.activate), std::vector<std::string>{ "writer" });
+  EXPECT_TRUE(switch_plan.deactivate.empty());
+  EXPECT_EQ(switch_plan.next_active_controllers, switch_plan.activate);
+  EXPECT_TRUE(active_controllers().empty());
+  check_claims(false);
+
+  ASSERT_TRUE(activate("writer"));
+  ASSERT_TRUE(prepare_switch({ {}, { "writer" } }, error)) << error;
+  EXPECT_TRUE(switch_plan.activate.empty());
+  EXPECT_EQ(controller_names(switch_plan.deactivate), std::vector<std::string>{ "writer" });
+  EXPECT_TRUE(switch_plan.next_active_controllers.empty());
+  EXPECT_FALSE(prepare_switch({ { "missing" }, { "writer" } }, error));
+  EXPECT_NE(error.find("missing"), std::string::npos);
+  EXPECT_TRUE(switch_plan.activate.empty());
+  EXPECT_TRUE(switch_plan.deactivate.empty());
+  EXPECT_TRUE(switch_plan.next_active_controllers.empty());
+  EXPECT_EQ(active_controllers(), std::vector<std::string>{ "writer" });
+  EXPECT_TRUE(resources().command_interface_is_claimed("drive/position"));
 }
 
 TEST_F(ControlLoopTest, StartupSelectionLeavesDisabledControllersConfiguredWithoutLoans)

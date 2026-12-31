@@ -77,6 +77,14 @@ private:
     std::atomic<std::thread::id> owner{};
   };
 
+  // Non-owning pointers into controllers_. A plan is valid only for the current startup.
+  struct ControllerSwitchPlan
+  {
+    std::vector<ControllerInfo*> activate;
+    std::vector<ControllerInfo*> deactivate;
+    std::vector<ControllerInfo*> next_active_controllers;
+  };
+
   enum class HardwareOperation
   {
     kRead,
@@ -102,6 +110,7 @@ private:
   bool activate_controllers(const std::vector<std::string>& names);
   bool deactivate_controllers(const std::vector<std::string>& names);
   bool validate_switch_request(const ControllerSwitchRequest& request, std::string& error) const;
+  bool prepare_switch_plan(const ControllerSwitchRequest& request, ControllerSwitchPlan& plan, std::string& error);
   bool set_controllers_active(const std::vector<std::string>& names, bool active);
   bool register_reference_interfaces(ControllerInfo& info);
   bool unregister_reference_interfaces(ControllerInfo& info) noexcept;
